@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -119,8 +120,15 @@ int main() {
 
   const doku::text::PreparedTextLine zwj =
       textSystem.prepareLine(atlas, "👨‍👩‍👧");
-  require(doku::text::caretBoundaries(zwj).size() == 2U,
-          "ZWJ sequence should be one caret cluster when supported");
+  requireOffsets(zwj, {0U, 18U});
+
+  bool rejectedOverlong = false;
+  try {
+    (void)textSystem.prepareLine(atlas, "A\xc1\x81Z");
+  } catch (const std::runtime_error &) {
+    rejectedOverlong = true;
+  }
+  require(rejectedOverlong, "overlong UTF-8 must be rejected before layout");
 
   const doku::text::PreparedTextLine empty = textSystem.prepareLine(atlas, "");
   require(doku::text::caretBoundaries(empty).size() >= 1U,

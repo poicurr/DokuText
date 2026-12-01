@@ -138,41 +138,56 @@ resolveExistingPath(std::initializer_list<std::string> candidates) {
   throw std::runtime_error("Font not found: " + stream.str());
 }
 
-[[nodiscard]] std::vector<std::uint32_t> decodeUtf8(const std::string &text) {
+[[nodiscard]] std::vector<std::uint32_t> decodeUtf8(std::string_view text) {
   std::vector<std::uint32_t> codePoints;
+  // Even four-byte sequences produce at least this many code points.
+  codePoints.reserve(text.size() / 4);
   const auto *bytes = reinterpret_cast<const unsigned char *>(text.data());
+  const auto continuation = [](unsigned char byte) -> std::uint32_t {
+    if ((byte & 0xc0U) != 0x80U) {
+      throw std::runtime_error("Invalid UTF-8 continuation byte");
+    }
+    return byte & 0x3fU;
+  };
   std::size_t index = 0;
   while (index < text.size()) {
     const unsigned char lead = bytes[index];
-    std::uint32_t codePoint = 0;
-    std::size_t sequenceLength = 0;
-    if ((lead & 0x80U) == 0U) {
-      codePoint = lead;
-      sequenceLength = 1;
-    } else if ((lead & 0xE0U) == 0xC0U) {
-      codePoint = lead & 0x1FU;
-      sequenceLength = 2;
-    } else if ((lead & 0xF0U) == 0xE0U) {
-      codePoint = lead & 0x0FU;
-      sequenceLength = 3;
-    } else if ((lead & 0xF8U) == 0xF0U) {
-      codePoint = lead & 0x07U;
-      sequenceLength = 4;
-    } else {
+    if (lead < 0x80) {
+      const std::size_t begin = index;
+      do {
+        ++index;
+      } while (index < text.size() && bytes[index] < 0x80);
+      codePoints.insert(codePoints.end(), bytes + begin, bytes + index);
+      continue;
+    }
+
+    if (lead < 0xc2 || lead > 0xf4) {
       throw std::runtime_error("Failed to decode UTF-8");
     }
-    if (index + sequenceLength > text.size()) {
+    const unsigned int length = lead < 0xe0 ? 2 : (lead < 0xf0 ? 3 : 4);
+    if (text.size() - index < length) {
       throw std::runtime_error("UTF-8 sequence was truncated");
     }
-    for (std::size_t i = 1; i < sequenceLength; ++i) {
-      const unsigned char trail = bytes[index + i];
-      if ((trail & 0xC0U) != 0x80U) {
-        throw std::runtime_error("Invalid UTF-8 continuation byte");
+    const std::uint32_t second = continuation(bytes[index + 1]);
+    std::uint32_t codePoint;
+    if (length == 2) {
+      codePoint = ((lead & 0x1fU) << 6U) | second;
+    } else if (length == 3) {
+      codePoint = ((lead & 0x0fU) << 12U) | (second << 6U) |
+                  continuation(bytes[index + 2]);
+      if (codePoint < 0x800 || (codePoint >= 0xd800 && codePoint <= 0xdfff)) {
+        throw std::runtime_error("Invalid UTF-8 scalar value");
       }
-      codePoint = (codePoint << 6U) | (trail & 0x3FU);
+    } else {
+      codePoint = ((lead & 0x07U) << 18U) | (second << 12U) |
+                  (continuation(bytes[index + 2]) << 6U) |
+                  continuation(bytes[index + 3]);
+      if (codePoint < 0x10000 || codePoint > 0x10ffff) {
+        throw std::runtime_error("Invalid UTF-8 scalar value");
+      }
     }
     codePoints.push_back(codePoint);
-    index += sequenceLength;
+    index += length;
   }
   return codePoints;
 }
@@ -371,9 +386,12 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster) {
     throw std::runtime_error("Failed to create hb_buffer_t");
   }
   HbBufferHandle hbBuffer(hbBufferRaw);
-  const std::string text = encodeUtf8(cluster.m_codePoints);
-  hb_buffer_add_utf8(hbBuffer.get(), text.c_str(),
-                     static_cast<int>(text.size()), 0, -1);
+  if (cluster.m_codePoints.size() > std::numeric_limits<int>::max()) {
+    throw std::length_error("Text cluster is too long for HarfBuzz");
+  }
+  const int count = static_cast<int>(cluster.m_codePoints.size());
+  hb_buffer_add_codepoints(hbBuffer.get(), cluster.m_codePoints.data(), count,
+                           0, count);
   hb_buffer_guess_segment_properties(hbBuffer.get());
   hb_shape(font.m_hbFont.get(), hbBuffer.get(), nullptr, 0);
 
@@ -1136,7 +1154,8 @@ wrapShapeResult(TextShapeResult lineShape, int wrappingWidth,
 }
 
 [[nodiscard]] std::vector<FallbackTraceEntry>
-makeFallbackTrace(const std::vector<ResolvedShapedCluster> &clusters) {
+makeFallbackTrace(const std::vector<ResolvedShapedCluster> &clusters,
+                  std::string_view text) {
   std::vector<FallbackTraceEntry> trace;
   trace.reserve(clusters.size());
   for (std::size_t clusterIndex = 0; clusterIndex < clusters.size();
@@ -1149,7 +1168,7 @@ makeFallbackTrace(const std::vector<ResolvedShapedCluster> &clusters) {
     entry.fallbackApplied = cluster.fallbackApplied;
     entry.resolved = cluster.font != nullptr;
     entry.isColorGlyph = cluster.isColorGlyph;
-    entry.clusterText = encodeUtf8(cluster.cluster.m_codePoints);
+    entry.clusterText = cluster.cluster.sourceText(text);
     entry.codePoints = cluster.cluster.m_codePoints;
     entry.selectedFontPath =
         cluster.font != nullptr ? cluster.font->m_path : "";
@@ -1202,8 +1221,8 @@ void mergeLineSummary(LineSummary &dst, const LineSummary &src) {
   }
 }
 
-[[nodiscard]] std::vector<std::string> splitLines(std::string_view text) {
-  std::vector<std::string> lines;
+[[nodiscard]] std::vector<std::string_view> splitLines(std::string_view text) {
+  std::vector<std::string_view> lines;
   std::size_t start = 0;
   while (start <= text.size()) {
     const std::size_t end = text.find('\n', start);
@@ -1444,20 +1463,21 @@ public:
     }
     TextShapeResult result;
     result.text = std::string(text);
-    const std::vector<ResolvedShapedCluster> shapedClusters =
+    std::vector<ResolvedShapedCluster> shapedClusters =
         shapeClusters(layoutContext, text, result.diagnostics, result.metrics);
+    result.fallbackTrace = makeFallbackTrace(shapedClusters, text);
     result.clusters.reserve(shapedClusters.size());
     for (std::size_t clusterIndex = 0; clusterIndex < shapedClusters.size();
          ++clusterIndex) {
-      const ResolvedShapedCluster &cluster = shapedClusters[clusterIndex];
+      ResolvedShapedCluster &cluster = shapedClusters[clusterIndex];
       if (sourceClusterIndices != nullptr) {
         sourceClusterIndices->push_back(cluster.sourceClusterIndex);
       }
       ShapedCluster shapedCluster;
-      shapedCluster.text = encodeUtf8(cluster.cluster.m_codePoints);
+      shapedCluster.text = cluster.cluster.sourceText(text);
       shapedCluster.beginByteOffset = cluster.cluster.m_beginByteOffset;
       shapedCluster.endByteOffset = cluster.cluster.m_endByteOffset;
-      shapedCluster.codePoints = cluster.cluster.m_codePoints;
+      shapedCluster.codePoints = std::move(cluster.cluster.m_codePoints);
       shapedCluster.fontPath = cluster.font->m_path;
       shapedCluster.requestedRole = cluster.requestedRole;
       shapedCluster.fallbackApplied = cluster.fallbackApplied;
@@ -1477,7 +1497,6 @@ public:
       result.clusters.push_back(std::move(shapedCluster));
     }
     result.summary = summarizeShape(result);
-    result.fallbackTrace = makeFallbackTrace(shapedClusters);
     result.diagnosticsSummary =
         buildDiagnosticsSummary(result.diagnostics, result.summary);
     return result;
@@ -1486,10 +1505,10 @@ public:
   MultiLineShapeResult shapeText(const TextLayoutContext &layoutContext,
                                  std::string_view text) const {
     MultiLineShapeResult result;
-    const std::vector<std::string> inputLines = splitLines(text);
+    const std::vector<std::string_view> inputLines = splitLines(text);
     result.lineSummaries.reserve(inputLines.size());
 
-    for (const std::string &inputLine : inputLines) {
+    for (std::string_view inputLine : inputLines) {
       const int wrappingWidth = layoutContext.paragraphOptions.wrappingWidth;
       std::vector<std::size_t> sourceClusterIndices;
       TextShapeResult physicalLine =
@@ -2019,13 +2038,13 @@ private:
           "font path in textFonts, emojiFonts, or symbolFonts.");
     }
 
-    const std::vector<std::uint32_t> codePoints = decodeUtf8(std::string(text));
-    const std::vector<TextCluster> clusters = clusterText(codePoints);
+    std::vector<TextCluster> clusters = clusterText(decodeUtf8(text));
     if (clusters.empty()) {
       throw std::runtime_error("Failed to obtain cluster for rendering");
     }
 
     std::vector<ResolvedShapedCluster> resolvedClusters;
+    resolvedClusters.reserve(clusters.size());
     std::vector<const FontContext *> usedFonts;
     int penX = 0;
 
@@ -2051,7 +2070,7 @@ private:
 
     for (std::size_t clusterIndex = 0; clusterIndex < clusters.size();
          ++clusterIndex) {
-      const TextCluster &cluster = clusters[clusterIndex];
+      TextCluster &cluster = clusters[clusterIndex];
       const FontRole requestedRole = pickRequestedRole(cluster);
       auto &candidates =
           requestedRole == FontRole::Emoji ? emojiCandidates : textCandidates;
@@ -2084,7 +2103,7 @@ private:
         diagnostic.code = DiagnosticCode::MissingGlyphCluster;
         diagnostic.clusterIndex = clusterIndex;
         diagnostic.message = "missing glyph cluster";
-        diagnostic.clusterText = encodeUtf8(cluster.m_codePoints);
+        diagnostic.clusterText = cluster.sourceText(text);
         diagnostic.codePoints = cluster.m_codePoints;
         diagnostic.fontPath =
             attemptedFonts.empty() ? std::string() : attemptedFonts.back();
@@ -2098,7 +2117,7 @@ private:
         diagnostic.code = DiagnosticCode::FontFallbackApplied;
         diagnostic.clusterIndex = clusterIndex;
         diagnostic.message = "font fallback applied";
-        diagnostic.clusterText = encodeUtf8(cluster.m_codePoints);
+        diagnostic.clusterText = cluster.sourceText(text);
         diagnostic.codePoints = cluster.m_codePoints;
         diagnostic.fontPath = selectedFont->m_path;
         diagnostics.push_back(std::move(diagnostic));
@@ -2107,7 +2126,7 @@ private:
       penX += computeShapedAdvance(shapedGlyphs);
       const bool isColor =
           clusterUsesColorRendering(*selectedFont, shapedGlyphs);
-      resolvedClusters.push_back({cluster, std::move(shapedGlyphs),
+      resolvedClusters.push_back({std::move(cluster), std::move(shapedGlyphs),
                                   selectedFont, requestedRole,
                                   std::move(attemptedFonts), clusterIndex,
                                   selectedIndex > 0, isColor});

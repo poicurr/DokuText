@@ -52,6 +52,7 @@ if(DOKU_TEXT_ENABLE_PNG_IO)
 endif()
 
 add_dokutext_test(DokuTextTestEmptyFallback EmptyFallbackTest.cpp)
+add_dokutext_test(DokuTextTestUtf8 Utf8Test.cpp)
 add_dokutext_test_with_fonts(
   DokuTextTestIntegrationAdapter
   IntegrationAdapterTest.cpp

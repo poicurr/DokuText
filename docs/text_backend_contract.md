@@ -26,6 +26,11 @@ DokuText is responsible for:
 - Text compatibility analysis and diagnostics
 - Engine integration support helpers
 
+Text inputs use well-formed UTF-8. Shaping and text-based atlas seeding throw
+`std::runtime_error` for malformed sequences, including overlong encodings,
+encoded surrogates, and values above U+10FFFF. Cluster offsets count bytes in
+the original UTF-8 line.
+
 ## 4. Non-responsibilities
 DokuText does **NOT** handle:
 - UI widget tree or UI layout tree management

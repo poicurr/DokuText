@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -76,6 +77,10 @@ struct TextCluster {
   std::vector<std::uint32_t> m_codePoints;
   std::size_t m_beginByteOffset = 0;
   std::size_t m_endByteOffset = 0;
+
+  [[nodiscard]] std::string_view sourceText(std::string_view line) const {
+    return line.substr(m_beginByteOffset, m_endByteOffset - m_beginByteOffset);
+  }
 };
 
 struct ShapedGlyph {
@@ -135,7 +140,7 @@ void accumulateColrV1Stats(ColrV1RenderStats &dst,
 [[nodiscard]] std::string
 resolveExistingPath(std::initializer_list<std::string> candidates);
 
-[[nodiscard]] std::vector<std::uint32_t> decodeUtf8(const std::string &text);
+[[nodiscard]] std::vector<std::uint32_t> decodeUtf8(std::string_view text);
 
 [[nodiscard]] std::string describeCluster(const TextCluster &cluster);
 

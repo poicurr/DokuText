@@ -1,6 +1,7 @@
 #include <DokuText/DokuText.hpp>
 
 #include <iostream>
+#include <string_view>
 
 #include "TestUtils.hpp"
 
@@ -25,12 +26,29 @@ int main() {
   };
   layoutContext.pixelSize = 96;
 
+  // Give the shaper a bounded slice with unrelated bytes on both sides.
+  const std::string_view text = "A🫨";
+  const std::string_view input =
+      std::string_view("!A🫨?").substr(1, text.size());
   const doku::text::TextShapeResult shape =
-      renderer.shapeLine(layoutContext, "A🫨");
+      renderer.shapeLine(layoutContext, input);
+  if (shape.text != text || shape.clusters.size() != 3 ||
+      shape.fallbackTrace.size() != shape.clusters.size()) {
+    std::cerr << "Unexpected shaped text or cluster count\n";
+    return 1;
+  }
   std::cout << "clusters=" << shape.clusters.size()
             << " diagnostics=" << shape.diagnostics.size() << '\n';
   for (std::size_t i = 0; i < shape.clusters.size(); ++i) {
     const doku::text::ShapedCluster &cluster = shape.clusters[i];
+    const auto &trace = shape.fallbackTrace[i];
+    const std::size_t length = cluster.endByteOffset - cluster.beginByteOffset;
+    if (cluster.text != text.substr(cluster.beginByteOffset, length) ||
+        trace.clusterText != cluster.text || cluster.codePoints.empty() ||
+        trace.codePoints != cluster.codePoints) {
+      std::cerr << "Cluster or fallback trace lost its source text\n";
+      return 1;
+    }
     std::cout << "cluster[" << i << "] fallback=" << cluster.fallbackApplied
               << " font=" << cluster.fontPath
               << " glyphs=" << cluster.glyphs.size() << '\n';
