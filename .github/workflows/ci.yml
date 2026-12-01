@@ -55,6 +55,14 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Select clang-cl from the active Visual Studio installation
+        if: matrix.cxx_compiler == 'clang-cl'
+        shell: pwsh
+        run: |
+          $llvmBin = Join-Path $env:VCINSTALLDIR 'Tools\Llvm\x64\bin'
+          & "$llvmBin\clang-cl.exe" --version
+          $llvmBin >> $env:GITHUB_PATH
+
       - name: Prepare vcpkg manifest mode
         run: |
           VCPKG_ROOT="${{ github.workspace }}/.vcpkg"
