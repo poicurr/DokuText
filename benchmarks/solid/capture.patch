@@ -1,0 +1,119 @@
+--- a/src/core/RasterProfile.hpp
++++ b/src/core/RasterProfile.hpp
+@@ -34,6 +34,7 @@
+   X(MaskRender) X(MaskCopy) X(ClipSave) X(ClipMultiply) X(GroupInit) \
+   X(CompositeInit) X(LinearStops) X(RadialStops) X(SweepStops) \
+   X(LinearPixels) X(RadialPixels) X(SweepPixels) X(SolidPixels) \
++  X(SolidUncovered) X(SolidCalls) X(SolidZero) X(SolidDstClear) X(SolidOpaque) X(SolidMixed) X(SolidChannels) \
+   X(RadialInterpolated) X(RadialOpaque) \
+   X(ComposePixels) X(BlendPixels) X(GroupBlit) X(ClipBoxMask) X(ClipBoxFT) X(ClipBoxAlpha)
+
+@@ -55,7 +56,16 @@
+   Count ns;
+ };
+
++using SolidPixel = std::array<std::uint8_t, 4>;
++struct SolidInput {
++  SolidPixel before, source, expected;
++  float coverage;
++  Count paint;
++};
++
+ struct Sample {
++  std::vector<SolidInput> solidInputs;
++  std::vector<SolidPixel> solidColors;
+   std::array<Metric, static_cast<std::size_t>(Stage::Size)> metrics{};
+   std::vector<GlyphTime> glyphs;
+   Metric &operator[](Stage s) { return metrics[static_cast<std::size_t>(s)]; }
+--- a/src/adapter/render/ColrV1Renderer.cpp
++++ b/src/adapter/render/ColrV1Renderer.cpp
+@@ -1291,15 +1291,49 @@
+   void blendSolid(const std::array<uint8_t, 4> &color) {
+     const auto &bounds = m_clipMask.bounds;
+     RASTER_SCOPE(SolidPixels, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
++#ifdef DOKU_TEXT_RASTER_PROBES
++    if (auto *sample = doku::text::profile::active)
++      sample->solidColors.push_back(color);
++#endif
+     for (int y = bounds.y0; y < bounds.y1; ++y) {
+       for (int x = bounds.x0; x < bounds.x1; ++x) {
+         const std::size_t idx = static_cast<std::size_t>(y) * m_width + x;
+         const float coverage =
+             static_cast<float>(m_clipMask.data[idx]) / 255.0F;
+         if (coverage <= 0.0F) {
++          RASTER_RECORD(SolidUncovered, calls, 1);
+           continue;
+         }
++#ifdef DOKU_TEXT_RASTER_PROBES
++        namespace p = doku::text::profile;
++        auto *dst = currentTarget().rgba().data() + 4 * idx;
++        p::SolidInput *record = nullptr;
++        if (auto *sample = p::active) {
++          RASTER_RECORD(SolidCalls, calls, 1);
++          const float alpha = color[3] / 255.0F * coverage;
++          if (alpha == 0.0F) {
++            RASTER_RECORD(SolidZero, calls, 1);
++          } else if (dst[3] == 0) {
++            RASTER_RECORD(SolidDstClear, calls, 1);
++          } else if (alpha == 1.0F) {
++            RASTER_RECORD(SolidOpaque, calls, 1);
++          } else {
++            RASTER_RECORD(SolidMixed, calls, 1);
++            RASTER_RECORD(SolidChannels, calls,
++                          (color[0] != dst[0]) + (color[1] != dst[1]) + (color[2] != dst[2]));
++            record = &sample->solidInputs.emplace_back();
++            std::copy_n(dst, 4, record->before.begin());
++            record->source = color;
++            record->coverage = coverage;
++            record->paint = (*sample)[p::Stage::SolidPixels].calls;
++          }
++        }
++#endif
+         accumulateColor(idx, coverage, color);
++#ifdef DOKU_TEXT_RASTER_PROBES
++        if (record)
++          std::copy_n(dst, 4, record->expected.begin());
++#endif
+       }
+     }
+   }
+--- a/benchmarks/RasterBench.cpp
++++ b/benchmarks/RasterBench.cpp
+@@ -1,4 +1,7 @@
+ #include "core/RasterProfile.hpp"
++#ifdef DOKU_TEXT_RASTER_PROBES
++#include "SolidReplay.hpp"
++#endif
+ #include <DokuText/DokuText.hpp>
+ #include <ft2build.h>
+ #include FT_FREETYPE_H
+@@ -470,6 +473,29 @@
+   };
+   if (argc == 5) {
+     const std::string mode = argv[4];
++#ifdef DOKU_TEXT_RASTER_PROBES
++    if (mode == "--solid-forward" || mode == "--solid-reverse") {
++      for (int index : {0, 3}) {
++        const auto &input = inputs[index];
++        for (unsigned px : {32U, 128U}) {
++          DokuTextContext context;
++          DokuText renderer(context);
++          TextLayoutContext layout;
++          layout.fontChainId = context.registerFontFallbackChain(chain(input));
++          layout.pixelSize = px;
++          auto shape = renderer.shapeLine(layout, input.first + input.second);
++          checkDiagnostics(shape.diagnostics);
++          Sample s;
++          const auto result = measure(s, [&] { return renderer.rasterizeLine(layout, shape); });
++          checkGlyphs(result, input);
++          checkWork(s, input, true, false);
++          solidStudy::replay(s.probes, index == 0 ? "fixture" : "Noto", px, WARMUPS,
++                             repeats, mode == "--solid-reverse");
++        }
++      }
++      return 0;
++    }
++#endif
+     if (mode == "--first-radial-32" || mode == "--first-radial-128") {
+       const auto &input = inputs[3];
+       DokuTextContext context;
