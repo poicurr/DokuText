@@ -1,0 +1,40 @@
+--- a/src/core/ir/ColorMath.hpp
++++ b/src/core/ir/ColorMath.hpp
+@@ -1,3 +1,5 @@
+ #pragma once
++
++#include "core/RasterProfile.hpp"
+
+ #include <algorithm>
+@@ -9,5 +11,7 @@
+
+ inline float linearChannel(std::uint8_t value) {
++  RASTER_RECORD(LinearReads, calls, 1);
+   static const auto table = [] {
++    RASTER_RECORD(LinearInit, calls, 1);
+     std::array<float, 256> values{};
+     for (std::size_t i = 0; i < values.size(); ++i) {
+--- a/src/core/RasterProfile.hpp
++++ b/src/core/RasterProfile.hpp
+@@ -20,4 +20,5 @@
+
+ #define DOKU_RASTER_METRICS(X) \
++  X(LinearInit) X(LinearReads) \
+   X(FaceInit) X(ShapeLine) X(ShapeText) X(Clusters) \
+   X(SolidUncovered) X(SolidZero) X(SolidDstClear) X(SolidOpaque) X(SolidMixed) X(SolidChannels) \
+--- a/benchmarks/RasterBench.cpp
++++ b/benchmarks/RasterBench.cpp
+@@ -505,4 +505,13 @@
+         checkGlyphs(result, input);
+         checkWork(s, input, true, false);
++#ifdef DOKU_TEXT_RASTER_PROBES
++        if (firstSolid) {
++          using enum profile::Stage;
++          std::cout << "{\"lut_init\":" << s.probes[LinearInit].calls
++                    << ",\"reads\":" << s.probes[LinearReads].calls
++                    << ",\"direct\":" << s.probes[SolidDstClear].calls
++                    << ",\"general\":" << s.probes[SolidMixed].calls << "}\n";
++        }
++#endif
+         std::cout << "{\"pass\":" << pass << ",\"ns\":" << s.ns << "}\n";
+       }
