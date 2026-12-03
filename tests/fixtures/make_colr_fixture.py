@@ -96,6 +96,9 @@ paints = {
     "h": solid(blue),  # Bounded by its ClipBox alone.
     "i": dict(Format=F.PaintTranslate, dx=-100, dy=100,
               Paint=dict(Format=F.PaintColrGlyph, Glyph="h")),
+    "j": dict(Format=F.PaintColrGlyph, Glyph="h"),
+    "k": dict(Format=F.PaintColrLayers, Layers=[solid(red), solid(blue)]),
+    "l": dict(Format=F.PaintColrGlyph, Glyph="k"),
 }
 shapes = {
     "rect": polygon((100, 200), (100, 600), (400, 600), (400, 200)),
@@ -120,7 +123,7 @@ palette = [(1, 0, 0, 1), (0, 0, 1, 1), (1, 0, 0, 128/255),
                                 (0, 0, 1, 0), (0, 0, 0, 1), (1, 1, 1, 1), (0, 0, 1, 128/255)]
 font.font["CPAL"] = buildCPAL([palette, palette], paletteTypes=[0, 2])
 clip_boxes = {c: square for c in "BDEHIJKLMNOPQTXc"}
-clip_boxes["h"] = (100, 200, 400, 600)
+clip_boxes["h"] = clip_boxes["k"] = (100, 200, 400, 600)
 colr = buildCOLR(paints, version=1, glyphMap=font.font.getReverseGlyphMap(), clipBoxes=clip_boxes)
 v0_layers = {
     "A": [("rect", half_red)], "F": [("rect", red)], "Y": [("triangle", half_red)],

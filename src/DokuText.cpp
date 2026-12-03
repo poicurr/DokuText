@@ -955,8 +955,8 @@ void setImageMetrics(GlyphBitmap &glyph, const GlyphImageMetrics &metrics) {
              static_cast<std::size_t>(image.height);
 }
 
-void blitBitmapImage(BitmapImage &dst, const BitmapImage &src, int offsetX,
-                     int offsetY) {
+void copyGlyphToAtlas(BitmapImage &dst, const BitmapImage &src, int offsetX,
+                      int offsetY, MaterialKind material) {
   for (int y = 0; y < src.height; ++y) {
     const int dstY = offsetY + y;
     if (dstY < 0 || dstY >= dst.height) {
@@ -975,10 +975,12 @@ void blitBitmapImage(BitmapImage &dst, const BitmapImage &src, int offsetX,
                                         static_cast<std::size_t>(dst.width) +
                                     static_cast<std::size_t>(dstX)) *
                                    4U;
-      dst.rgba[dstIndex + 0U] = src.rgba[srcIndex + 0U];
-      dst.rgba[dstIndex + 1U] = src.rgba[srcIndex + 1U];
-      dst.rgba[dstIndex + 2U] = src.rgba[srcIndex + 2U];
-      dst.rgba[dstIndex + 3U] = src.rgba[srcIndex + 3U];
+      auto *texel = dst.rgba.data() + dstIndex;
+      if (material == MaterialKind::AlphaMask) {
+        std::fill_n(texel, 4, src.rgba[srcIndex + 3U]);
+      } else {
+        std::copy_n(src.rgba.data() + srcIndex, 4, texel);
+      }
     }
   }
 }
@@ -1348,7 +1350,8 @@ buildAtlasLayout(const TextLineLayout &layout,
       rowHeight = 0;
     }
 
-    blitBitmapImage(result.pages[currentPage].image, image, penX, penY);
+    copyGlyphToAtlas(result.pages[currentPage].image, image, penX, penY,
+                     glyph.materialKind);
 
     GlyphAtlasEntry entry;
     entry.handle = glyph.handle;
@@ -2453,7 +2456,8 @@ private:
     update.updatedEntries.push_back(entry);
     update.dirtyRects.push_back({entry.pageHandle, entry.pixelRect});
     m_entriesByHandle.emplace(entry.handle.value, entry);
-    blitBitmapImage(page.image, image, state.penX, state.penY);
+    copyGlyphToAtlas(page.image, image, state.penX, state.penY,
+                     glyph.materialKind);
     state.penX += image.width + m_context.padding;
     state.rowHeight = std::max(state.rowHeight, image.height);
   }

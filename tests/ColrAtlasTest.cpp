@@ -176,6 +176,65 @@ int main() {
   pixel('Z', 20, 30, {156, 0, 213, 192}, 1);
   pixel('z', 20, 30, {156, 0, 213, 192}, 1);
 
+  TextRequest small = request;
+  small.pixelSize = 13;
+  const auto mask = render(renderer, small, cache, 'G');
+  const auto partial = [](Pixel p) { return p[3] > 0 && p[3] < 255; };
+  const auto coverageInRgba = [](Pixel p) {
+    return p[0] == p[3] && p[1] == p[3] && p[2] == p[3];
+  };
+  const auto partialMask =
+      std::count_if(mask.pixels.begin(), mask.pixels.end(), partial);
+  const auto maskMismatches =
+      std::count_if(mask.pixels.begin(), mask.pixels.end(),
+                    [&](Pixel p) { return !coverageInRgba(p); });
+  check(mask.glyph.materialKind == MaterialKind::AlphaMask && partialMask > 0 &&
+            maskMismatches == 0,
+        "cached alpha mask stores coverage in all four channels");
+
+  small.text = "GB";
+  const auto layout = renderer.layoutLine(small);
+  const auto packed = renderer.buildAtlas(layout, {});
+  const auto run = renderer.buildDrawRun(layout, packed);
+  const auto staticMask = readSample(run.glyphs.at(0), packed.pages);
+  check(staticMask.pixels == mask.pixels &&
+            std::all_of(staticMask.pixels.begin(), staticMask.pixels.end(),
+                        coverageInRgba),
+        "standalone atlas stores the same alpha mask");
+  const auto staticColor = readSample(run.glyphs.at(1), packed.pages);
+  check(staticColor.at(2, 4) == Pixel{255, 0, 0, 128},
+        "standalone atlas preserves straight color beside the mask");
+
+  TextRequest fractional = request;
+  fractional.pixelSize = 101;
+  const auto direct = render(renderer, fractional, cache, 'h');
+  const auto reference = render(renderer, fractional, cache, 'j');
+  const auto partialClip =
+      std::count_if(direct.pixels.begin(), direct.pixels.end(), partial);
+  // The box spans [10.1, 40.4] x [20.2, 60.6]. Its bottom-right pixel
+  // covers 0.4 x 0.8 of the pixel area, before FreeType's 26.6 rounding.
+  const Pixel corner = direct.at(40, 20);
+  check(direct.width() == 31 && direct.height() == 41 && partialClip == 140 &&
+            direct.at(20, 30) == BLUE && corner[0] == 0 && corner[1] == 0 &&
+            corner[2] == 255 && std::abs(corner[3] - 82) <= 2,
+        "fractional root ClipBox coverage");
+  check(
+      direct.glyph.glyph.bearingX == reference.glyph.glyph.bearingX &&
+          direct.glyph.glyph.bearingY == reference.glyph.glyph.bearingY &&
+          direct.width() == reference.width() &&
+          direct.height() == reference.height() &&
+          direct.pixels == reference.pixels,
+      "root and identity-referenced ClipBox have identical placement and RGBA");
+  for (char ch : {'k', 'l'}) {
+    check(render(renderer, fractional, cache, ch).pixels == direct.pixels,
+          "opaque blue over red receives ClipBox coverage once");
+  }
+  std::cout << "G at 13px: partial=" << partialMask
+            << " RGBA mismatches=" << maskMismatches
+            << "; h at 101px: partial=" << partialClip
+            << " corner alpha (direct/reference)=" << direct.at(40, 20)[3]
+            << "/" << reference.at(40, 20)[3] << '\n';
+
   request.paletteIndex =
       1; // Usable on dark backgrounds: default foreground is white.
   const ForegroundColor translucentRed{255, 0, 0, 128};

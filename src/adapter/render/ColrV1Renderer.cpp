@@ -827,9 +827,9 @@ public:
   GlyphSurface render(FT_UInt glyphId, const FT_OpaquePaint &opaque,
                       int advance) {
     FT_ClipBox clip{};
-    const auto bounds = FT_Get_Color_Glyph_ClipBox(m_face, glyphId, &clip)
-                            ? PaintBounds{clipBounds(clip)}
-                            : graphBounds(opaque, identityTransform());
+    const bool hasClip = FT_Get_Color_Glyph_ClipBox(m_face, glyphId, &clip);
+    const auto bounds = hasClip ? PaintBounds{clipBounds(clip)}
+                                : graphBounds(opaque, identityTransform());
     if (!bounds) {
       throw std::runtime_error("Unbounded COLRv1 paint graph");
     }
@@ -853,6 +853,9 @@ public:
     log("render begin");
     if (m_bounds.maxX > m_bounds.minX && m_bounds.maxY > m_bounds.minY) {
       paint(opaque);
+      if (hasClip) {
+        applyClipBox(m_target, clip);
+      }
     }
     log("render end");
     GlyphSurface surface;
@@ -945,13 +948,14 @@ private:
     FT_ClipBox clip{};
     const bool clipped =
         transformedClipBox(glyph.glyphID, m_transformStack.back(), clip);
-    if (clipped) {
-      pushClipMask(clipBoxMask(clip));
-    }
     ++m_recursionDepth;
-    paint(rootPaint(glyph.glyphID));
+    const auto root = rootPaint(glyph.glyphID);
     if (clipped) {
-      popClipMask();
+      Bitmap group = evaluateToBitmap(root);
+      applyClipBox(group, clip);
+      currentTarget().blit(group, 0, 0);
+    } else {
+      paint(root);
     }
     --m_recursionDepth;
   }
@@ -1315,6 +1319,23 @@ private:
   }
 
   void popGlyphClip() { popClipMask(); }
+
+  // Clip the painted glyph as a whole so overlapping layers share one edge.
+  void applyClipBox(Bitmap &image, const FT_ClipBox &box) const {
+    const auto mask = clipBoxMask(box);
+    auto &rgba = image.rgba();
+    for (std::size_t i = 0; i < mask.data.size(); ++i) {
+      const auto coverage = mask.data[i];
+      if (coverage == 255) {
+        continue;
+      }
+      auto *pixel = rgba.data() + i * 4U;
+      pixel[3] = static_cast<uint8_t>((pixel[3] * coverage + 127) / 255);
+      if (pixel[3] == 0) {
+        std::fill_n(pixel, 3, 0U);
+      }
+    }
+  }
 
   AlphaMask clipBoxMask(const FT_ClipBox &box) const {
     FT_Vector points[] = {box.bottom_left, box.top_left, box.top_right,
