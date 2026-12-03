@@ -1,4 +1,5 @@
 #include "ColrV1Renderer.hpp"
+#include "GlyphMaskCopy.hpp"
 #include "OpaqueRadialEncoder.hpp"
 #include "core/RasterProfile.hpp"
 #include "core/ir/ColorMath.hpp"
@@ -23,6 +24,7 @@
 #include FT_OUTLINE_H
 
 namespace {
+using doku::text::detail::MaskRect;
 using doku::text::detail::linearChannel;
 using doku::text::detail::srgbChannel;
 
@@ -43,24 +45,6 @@ struct AffineTransform {
   float yy = 1.0F;
   float dx = 0.0F;
   float dy = 0.0F;
-};
-
-// Half-open pixel coordinates relative to the top-left of the mask.
-struct MaskRect {
-  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-
-  [[nodiscard]] MaskRect intersect(std::int64_t left, std::int64_t top,
-                                   std::int64_t right,
-                                   std::int64_t bottom) const {
-    left = std::max<std::int64_t>(left, x0);
-    top = std::max<std::int64_t>(top, y0);
-    right = std::min<std::int64_t>(right, x1);
-    bottom = std::min<std::int64_t>(bottom, y1);
-    if (left >= right || top >= bottom)
-      return {};
-    return {static_cast<int>(left), static_cast<int>(top),
-            static_cast<int>(right), static_cast<int>(bottom)};
-  }
 };
 
 struct AlphaMask {
@@ -505,14 +489,13 @@ resolveColor(const ColorPalette &palette, const FT_ColorIndex &colorIndex) {
   return mask;
 }
 
-[[nodiscard]] const uint8_t *bitmapRow(const FT_Bitmap &bitmap, int y) {
+[[nodiscard]] const uint8_t *bitmapRow(const FT_Bitmap &bitmap, std::size_t y) {
   if (bitmap.pitch >= 0) {
-    return bitmap.buffer +
-           static_cast<std::size_t>(y) * static_cast<std::size_t>(bitmap.pitch);
+    return bitmap.buffer + y * static_cast<std::size_t>(bitmap.pitch);
   }
-  const int invertedRow = static_cast<int>(bitmap.rows) - 1 - y;
-  return bitmap.buffer + static_cast<std::size_t>(invertedRow) *
-                             static_cast<std::size_t>(-bitmap.pitch);
+  const std::size_t invertedRow = bitmap.rows - 1U - y;
+  const auto stride = static_cast<std::size_t>(-std::int64_t{bitmap.pitch});
+  return bitmap.buffer + invertedRow * stride;
 }
 
 [[nodiscard]] std::vector<GradientStop>
@@ -1461,25 +1444,8 @@ private:
     const FT_Bitmap &bitmap = slot->bitmap;
     const std::int64_t destX = std::int64_t{slot->bitmap_left} - m_bounds.minX;
     const std::int64_t destY = std::int64_t{m_bounds.maxY} - slot->bitmap_top;
-    mask.bounds = mask.bounds.intersect(destX, destY, destX + bitmap.width,
-                                        destY + bitmap.rows);
-    RASTER_SCOPE(MaskCopy, bitmap.width, bitmap.rows, 1);
-    for (int y = 0; y < static_cast<int>(bitmap.rows); ++y) {
-      const auto targetY = destY + y;
-      if (targetY < 0 || targetY >= m_height) {
-        continue;
-      }
-      const uint8_t *srcRow = bitmapRow(bitmap, y);
-      for (int x = 0; x < static_cast<int>(bitmap.width); ++x) {
-        const auto targetX = destX + x;
-        if (targetX < 0 || targetX >= m_width) {
-          continue;
-        }
-        const std::size_t index =
-            static_cast<std::size_t>(targetY * m_width + targetX);
-        mask.data[index] = std::max(mask.data[index], srcRow[x]);
-      }
-    }
+    mask.bounds = doku::text::detail::copyGlyphMask(
+        bitmap, destX, destY, mask.bounds, mask.width, mask.data);
     return mask;
   }
 
@@ -1618,6 +1584,32 @@ private:
 };
 
 } // namespace
+
+namespace doku::text::detail {
+
+MaskRect copyGlyphMask(const FT_Bitmap &bitmap, std::int64_t destX,
+                       std::int64_t destY, MaskRect maskBounds, int maskWidth,
+                       std::span<std::uint8_t> mask) {
+  const auto bounds = maskBounds.intersect(destX, destY, destX + bitmap.width,
+                                           destY + bitmap.rows);
+  RASTER_SCOPE(MaskCopy, bitmap.width, bitmap.rows, 1);
+  if (bounds.x0 == bounds.x1 || bounds.y0 == bounds.y1)
+    return bounds;
+
+  const auto copyWidth =
+      static_cast<std::size_t>(std::int64_t{bounds.x1} - bounds.x0);
+  const auto sourceX = static_cast<std::size_t>(bounds.x0 - destX);
+  for (int y = bounds.y0; y < bounds.y1; ++y) {
+    const auto sourceY = static_cast<std::size_t>(y - destY);
+    const auto *src = bitmapRow(bitmap, sourceY) + sourceX;
+    auto *dst =
+        mask.data() + static_cast<std::size_t>(y) * maskWidth + bounds.x0;
+    std::copy_n(src, copyWidth, dst);
+  }
+  return bounds;
+}
+
+} // namespace doku::text::detail
 
 GlyphSurface renderColrV1Glyph(FT_Face face, std::uint32_t glyphId,
                                const ColorPalette &palette,
