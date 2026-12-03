@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -65,10 +66,14 @@ int main(int argc, char **argv) try {
   }
   if (input.peek() != std::ifstream::traits_type::eof())
     throw std::runtime_error("unexpected input after 10437 colors");
+  unsigned calls = 0;
+  OpaqueRadialEncoder counted([&](float x) { ++calls; return srgbChannel(x); });
+  if (counted.encode(colors.front()[0]) != expected.front()[0])
+    throw std::runtime_error("counted table differs from capture");
   for (int i = -3; i < 41; ++i) {
-    unsigned calls = 0, binaryCalls = 0;
+    unsigned binaryCalls = 0;
     auto start = Clock::now();
-    OpaqueRadialEncoder encoder([&](float x) { ++calls; return srgbChannel(x); });
+    OpaqueRadialEncoder encoder;
     auto init = elapsed(start);
     start = Clock::now();
     BinaryEncoder binary(binaryCalls);

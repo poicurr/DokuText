@@ -49,3 +49,5 @@ python benchmarks/parity/compare.py "$d/capture-old" "$d/capture-current"
 | colr.ttf | `f8b2fde0b22d5f022a267235878cc5366035735080ed84f04fac1559d204e241` |
 | Inter_18pt-Regular.ttf | `3e5f90a0138b38de4cf4d779ad78391974ea1df776b9164842bdcbb60ce383c5` |
 | NotoColorEmoji-Regular.ttf | `69f216a4ec672bb910d652678301ffe3094c44e5d03276e794ef793d936a1f1d` |
+
+不透明Radialの比較では `--radial` で別の12条件を選べる。基準 `e086da3` と候補の両方に同じ拡張fixtureを渡す。上表のcolr.ttfハッシュは拡張前のもので、既存16条件のキャプチャは拡張後も同じ全バイト照合値になった。[Radialの入力・ハッシュ・コマンド](../radial/README.md)

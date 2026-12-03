@@ -14,6 +14,8 @@ def main():
     p.add_argument("candidate", help="revision of the measured library")
     p.add_argument("cpu")
     p.add_argument("output", type=Path)
+    p.add_argument("--repeat-off", action="store_true", help="additional OFF-only orders C/D")
+    p.add_argument("--paired-32", action="store_true", help="twelve short interleaved 32px pairs")
     args = p.parse_args()
 
     def run(label, option, probes=False):
@@ -30,7 +32,20 @@ def main():
         def save(row):
             out.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 
-        for order, labels in (("A", ["base", "new"]), ("B", ["new", "base"])):
+        if args.paired_32:
+            for j in range(12):
+                labels = ["base", "new"] if j % 2 == 0 else ["new", "base"]
+                order = f"E{j + 1:02}-" + ("AB" if j % 2 == 0 else "BA")
+                for label in labels:
+                    header, rows = run(label, "--samples-32")
+                    save(dict(kind="run", order=order, version=label, **header))
+                    if len(rows) != 36 or any(len(r["ns_samples"]) != 41 for r in rows):
+                        raise ValueError("incomplete 32px pair")
+                    for r in rows:
+                        save(dict(kind="off", order=order, version=label, **r))
+            return
+        orders = ("C", "D") if args.repeat_off else ("A", "B")
+        for order, labels in zip(orders, (["base", "new"], ["new", "base"])):
             for label in labels:
                 header, rows = run(label, "--samples")
                 save(dict(kind="run", order=order, version=label, **header))
@@ -39,6 +54,8 @@ def main():
                     raise ValueError("incomplete benchmark run")
                 for r in api:
                     save(dict(kind="off", order=order, version=label, **r))
+            if args.repeat_off:
+                continue
             # Each subprocess starts with a fresh local static. Shaping precedes
             # the first timed raster. Pass 1 repeats the raster on the same face.
             for px in (32, 128):
@@ -49,6 +66,8 @@ def main():
                             raise ValueError("missing fresh or second pass")
                         save(dict(kind="fresh", order=order, version=label, px=px, rep=rep,
                                   first_ns=rows[0]["ns"], second_ns=rows[1]["ns"]))
+        if args.repeat_off:
+            return
         for label in ("base", "new"):
             header, rows = run(label, "--samples", probes=True)
             save(dict(kind="run", order="ON", version=label, **header))

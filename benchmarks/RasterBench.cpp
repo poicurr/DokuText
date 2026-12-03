@@ -439,7 +439,7 @@ void gradientControls(const std::string &font, int repeats, SlowGlyphs &slow) {
 int main(int argc, char **argv) try {
   if (argc != 4 && argc != 5)
     throw std::runtime_error("Usage from repository root: DokuTextRasterBench "
-                             "repetitions source-commit cpu-model [--samples|--first-radial-32|--first-radial-128]");
+                             "repetitions source-commit cpu-model [--samples|--samples-32|--first-radial-32|--first-radial-128]");
   const int repeats = std::stoi(argv[1]);
   require(repeats >= 3 && repeats % 2 == 1, "use an odd sample count >= 3");
   FT_Library library{};
@@ -484,6 +484,15 @@ int main(int argc, char **argv) try {
         checkGlyphs(result, input);
         checkWork(s, input, true, false);
         std::cout << "{\"pass\":" << pass << ",\"ns\":" << s.ns << "}\n";
+      }
+      return 0;
+    }
+    if (mode == "--samples-32") {
+      g_emitSamples = true;
+      SlowGlyphs slow;
+      for (const auto &input : {inputs[2], inputs[3]}) {
+        run<false>(input, 32, repeats, slow);
+        run<true>(input, 32, repeats, slow);
       }
       return 0;
     }
