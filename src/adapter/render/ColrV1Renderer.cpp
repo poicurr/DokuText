@@ -1331,8 +1331,12 @@ private:
     bump(m_stats ? &m_stats->m_clipPushes : nullptr);
     const bool root = m_clipStack.empty();
     {
-      RASTER_SCOPE(ClipSave, m_clipMask.width, m_clipMask.height, 1);
-      m_clipStack.push_back(m_clipMask);
+      RASTER_SCOPE(ClipSave, m_clipMask.width, m_clipMask.height, root ? 0U : 1U);
+      if (root) {
+        m_clipStack.push_back(std::move(m_clipMask));
+      } else {
+        m_clipStack.push_back(m_clipMask);
+      }
     }
     if (root) {
       // The root covers the full target at 255, so its product is the child.

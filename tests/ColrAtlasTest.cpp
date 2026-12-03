@@ -146,7 +146,9 @@ void checkNestedClips() {
               op.sample[ClipMultiply].calls == 1 &&
               op.sample[ClipMultiply].pixels == 0 &&
               op.sample[ClipMultiply].bytes == 60 * 60 &&
-              op.sample[ClipSave].calls == 2 && op.sample[ClipRestore].calls == 2,
+              op.sample[ClipSave].calls == 2 && op.sample[ClipRestore].calls == 2 &&
+              op.sample[ClipSave].pixels == 2 * 60 * 60 &&
+              op.sample[ClipSave].bytes == 60 * 60,
           "disjoint clips must reuse the outer mask and initialize the empty "
           "nested product");
     if (ch == 'P') {
