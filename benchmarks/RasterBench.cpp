@@ -101,6 +101,8 @@ void checkPrepared(const auto &result, const Input &input, bool registered,
   }
   s.added = static_cast<int>(result.atlasUpdate.updatedEntries.size());
   s.pages = static_cast<int>(result.atlasUpdate.newPages.size());
+  for (const auto &page : result.atlasUpdate.newPages)
+    require(page.image.rgba.empty(), "high-level update copied page pixels");
   s.uploads = static_cast<int>(result.atlasUploadPlan.size());
   require(s.added == (registered ? 0 : input.unique()) &&
               (registered == (s.uploads == 0)) &&
@@ -366,6 +368,23 @@ template <bool Paragraph> void runLow(Results &r, TextRequest request) {
       s.added = static_cast<int>(atlas.entries().size() - entries);
       s.pages = static_cast<int>(atlas.pages().size() - pages);
       require(s.added == (hit ? 0 : r.input.unique()), "low-level atlas count");
+#ifdef DOKU_TEXT_RASTER_PROBES
+      using enum profile::Stage;
+      require(s.probes[PageUpdateCopy].calls == 0 &&
+                  s.probes[PageUpdateCopy].bytes == 0,
+              "low-level prepare copied update page pixels");
+      require(s.probes[PageInit].calls == static_cast<Count>(s.pages) &&
+                  s.probes[AtlasCopy].calls == static_cast<Count>(s.added),
+              "low-level page initialization or glyph transfer count");
+      Count snapshotBytes = 0;
+      if constexpr (Paragraph) {
+        for (const auto &page : atlas.pages())
+          snapshotBytes += page.image.rgba.size();
+      }
+      require(s.probes[Snapshot].calls == (Paragraph ? 1 : 0) &&
+                  s.probes[Snapshot].bytes == snapshotBytes,
+              "low-level snapshot page bytes");
+#endif
       checkWork(s, r.input, true, false);
       r.add(Paragraph ? "DokuText::prepareText" : "DokuText::prepareLine",
             hit ? "registered" : "empty", i, std::move(s));

@@ -2205,6 +2205,8 @@ struct PendingGlyphImage {
 
 using PendingGlyphImages = std::unordered_map<std::uint64_t, PendingGlyphImage>;
 
+enum class UpdatePagePixels { INCLUDE, OMIT };
+
 } // namespace
 
 class GlyphAtlasCache::Impl {
@@ -2218,21 +2220,14 @@ public:
     }
   }
 
-  GlyphAtlasCacheUpdate ensureGlyphs(const TextLineLayout &layout) {
-    return ensureGlyphs(layout.glyphs, layout.summary);
-  }
-
-  GlyphAtlasCacheUpdate ensureGlyphs(const MultiLineLayout &layout) {
-    return ensureGlyphs(layout.glyphs, layout.summary);
-  }
-
   GlyphAtlasCacheUpdate ensureGlyphs(const std::vector<PositionedGlyph> &glyphs,
                                      const LineSummary &summary,
-                                     PendingGlyphImages *images = nullptr) {
+                                     PendingGlyphImages *images,
+                                     UpdatePagePixels pagePixels) {
     RASTER_SCOPE(Ensure);
     GlyphAtlasCacheUpdate update;
     update.summary = summary;
-    ensureGlyphsInternal(glyphs, update, images);
+    ensureGlyphsInternal(glyphs, update, images, pagePixels);
     update.summary.atlasPageCount = m_pages.size();
     update.diagnosticsSummary =
         buildDiagnosticsSummary(update.diagnostics, update.summary);
@@ -2397,7 +2392,8 @@ private:
 
   void ensureGlyphsInternal(const std::vector<PositionedGlyph> &glyphs,
                             GlyphAtlasCacheUpdate &update,
-                            PendingGlyphImages *images = nullptr) {
+                            PendingGlyphImages *images,
+                            UpdatePagePixels pagePixels) {
     bool recordRevision = true;
     for (std::size_t glyphIndex = 0; glyphIndex < glyphs.size(); ++glyphIndex) {
       const PositionedGlyph &glyph = glyphs[glyphIndex];
@@ -2453,7 +2449,7 @@ private:
           m_glyphsByHandle.emplace(glyph.handle.value, std::move(source)).first;
       try {
         packGlyph(it->second.glyph, it->second.glyph.glyph.image, glyphIndex,
-                  update, images == nullptr);
+                  update, pagePixels);
       } catch (...) {
         m_glyphsByHandle.erase(it);
         throw;
@@ -2463,12 +2459,12 @@ private:
 
   void packGlyph(const PositionedGlyph &glyph, const BitmapImage &image,
                  std::size_t glyphIndex, GlyphAtlasCacheUpdate &update,
-                 bool includePagePixels) {
+                 UpdatePagePixels pagePixels) {
     RASTER_SCOPE(Pack);
     PackingState &state = m_packingStates[glyph.materialKind];
 
     if (state.currentPage == -1) {
-      addPage(update, glyph.materialKind, includePagePixels);
+      addPage(update, glyph.materialKind, pagePixels);
     }
     if (state.penX + image.width + m_context.padding > m_context.pageWidth) {
       state.penX = m_context.padding;
@@ -2476,7 +2472,7 @@ private:
       state.rowHeight = 0;
     }
     if (state.penY + image.height + m_context.padding > m_context.pageHeight) {
-      addPage(update, glyph.materialKind, includePagePixels);
+      addPage(update, glyph.materialKind, pagePixels);
     }
 
     GlyphAtlasPage &page = m_pages[state.currentPage];
@@ -2507,7 +2503,7 @@ private:
   }
 
   void addPage(GlyphAtlasCacheUpdate &update, MaterialKind materialKind,
-               bool includePagePixels) {
+               UpdatePagePixels pagePixels) {
     GlyphAtlasPage page;
     page.handle =
         GlyphAtlasPageHandle{static_cast<std::uint32_t>(m_pages.size() + 1U)};
@@ -2520,7 +2516,7 @@ private:
               static_cast<std::size_t>(m_context.pageHeight) * 4U,
           0U);
     }
-    if (includePagePixels) {
+    if (pagePixels == UpdatePagePixels::INCLUDE) {
       RASTER_SCOPE(PageUpdateCopy, page.image.width, page.image.height, 4);
       update.newPages.push_back(page);
     } else {
@@ -2565,7 +2561,8 @@ private:
     Impl replacement(m_context);
     for (std::size_t index = 0; index < glyphs.size(); ++index) {
       const PositionedGlyph &glyph = *glyphs[index];
-      replacement.packGlyph(glyph, glyph.glyph.image, index, update, false);
+      replacement.packGlyph(glyph, glyph.glyph.image, index, update,
+                            UpdatePagePixels::OMIT);
       appendUniqueFont(update.summary.usedFonts, glyph.glyph.fontPath);
       if (glyph.isColorGlyph) {
         ++update.summary.colorGlyphCount;
@@ -2622,12 +2619,14 @@ GlyphAtlasCache &GlyphAtlasCache::operator=(GlyphAtlasCache &&other) noexcept {
 
 GlyphAtlasCacheUpdate
 GlyphAtlasCache::ensureGlyphs(const TextLineLayout &layout) {
-  return m_impl->ensureGlyphs(layout);
+  return m_impl->ensureGlyphs(layout.glyphs, layout.summary, nullptr,
+                              UpdatePagePixels::INCLUDE);
 }
 
 GlyphAtlasCacheUpdate
 GlyphAtlasCache::ensureGlyphs(const MultiLineLayout &layout) {
-  return m_impl->ensureGlyphs(layout);
+  return m_impl->ensureGlyphs(layout.glyphs, layout.summary, nullptr,
+                              UpdatePagePixels::INCLUDE);
 }
 
 GlyphAtlasCacheUpdate
@@ -2745,7 +2744,8 @@ TextDrawRun DokuText::buildDrawRun(const TextLineLayout &layout,
 
 TextDrawRun DokuText::buildDrawRun(const TextLineLayout &layout,
                                    GlyphAtlasCache &atlasCache) const {
-  GlyphAtlasCacheUpdate update = atlasCache.ensureGlyphs(layout);
+  GlyphAtlasCacheUpdate update = atlasCache.m_impl->ensureGlyphs(
+      layout.glyphs, layout.summary, nullptr, UpdatePagePixels::OMIT);
   TextDrawRun result =
       buildDrawRun(layout, static_cast<const GlyphAtlasCache &>(atlasCache));
   result.diagnostics.insert(result.diagnostics.end(),
@@ -2875,7 +2875,8 @@ DokuText::buildDrawText(const TextLayoutContext &context, std::string_view text,
 
 MultiLineDrawRun DokuText::buildDrawText(const MultiLineLayout &layout,
                                          GlyphAtlasCache &atlasCache) const {
-  GlyphAtlasCacheUpdate update = atlasCache.ensureGlyphs(layout);
+  GlyphAtlasCacheUpdate update = atlasCache.m_impl->ensureGlyphs(
+      layout.glyphs, layout.summary, nullptr, UpdatePagePixels::OMIT);
   MultiLineDrawRun result =
       buildDrawText(layout, static_cast<const GlyphAtlasCache &>(atlasCache));
   result.diagnostics.insert(result.diagnostics.end(),
@@ -4105,8 +4106,8 @@ TextSystem::bakeTextAtlas(const TextAtlasBakeRequest &request) const {
   const MultiLineLayout layout =
       m_impl->layoutAtlasText(makeTextLayoutContext(textRequest),
                               textRequest.text, *cache.m_impl, &pending);
-  const GlyphAtlasCacheUpdate update =
-      cache.m_impl->ensureGlyphs(layout.glyphs, layout.summary, &pending);
+  const GlyphAtlasCacheUpdate update = cache.m_impl->ensureGlyphs(
+      layout.glyphs, layout.summary, &pending, UpdatePagePixels::OMIT);
 
   bakedAtlas.m_impl->m_uploadPlan = buildAtlasPageUploadPlan(cache, update);
   bakedAtlas.m_impl->m_pages = cache.m_impl->takePages();
@@ -4367,8 +4368,8 @@ TextSystem::seedAtlas(TextAtlas &atlas,
 
   const std::size_t pageCountBefore = atlas.pages().size();
 
-  result.atlasUpdate =
-      cache.ensureGlyphs(layout.glyphs, layout.summary, &pending);
+  result.atlasUpdate = cache.ensureGlyphs(layout.glyphs, layout.summary,
+                                          &pending, UpdatePagePixels::OMIT);
   result.compatibility = analyzeTextCompatibility(layout);
   result.diagnostics = collectPreparedDiagnostics(
       layout.diagnostics, result.compatibility.diagnostics,
@@ -4424,8 +4425,9 @@ TextSystem::prepareLine(TextAtlas &atlas, const TextRequest &request,
       makeTextLayoutContext(request), request.text, cache,
       options.allowGlyphAppend ? &pending : nullptr);
   if (options.allowGlyphAppend) {
-    result.atlasUpdate = cache.ensureGlyphs(result.layout.glyphs,
-                                            result.layout.summary, &pending);
+    result.atlasUpdate =
+        cache.ensureGlyphs(result.layout.glyphs, result.layout.summary,
+                           &pending, UpdatePagePixels::OMIT);
     m_impl->recordAtlasUpdate(atlas, result.atlasUpdate,
                               result.atlasUploadPlan);
   }
@@ -4483,8 +4485,9 @@ TextSystem::prepareText(TextAtlas &atlas, const TextRequest &request,
       makeTextLayoutContext(request), request.text, cache,
       options.allowGlyphAppend ? &pending : nullptr);
   if (options.allowGlyphAppend) {
-    result.atlasUpdate = cache.ensureGlyphs(result.layout.glyphs,
-                                            result.layout.summary, &pending);
+    result.atlasUpdate =
+        cache.ensureGlyphs(result.layout.glyphs, result.layout.summary,
+                           &pending, UpdatePagePixels::OMIT);
     m_impl->recordAtlasUpdate(atlas, result.atlasUpdate,
                               result.atlasUploadPlan);
   }

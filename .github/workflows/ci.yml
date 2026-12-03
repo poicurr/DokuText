@@ -102,6 +102,7 @@ jobs:
             -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} \
             -DVCPKG_INSTALLED_DIR="${GITHUB_WORKSPACE}/vcpkg-installed" \
             -DDOKU_TEXT_ENABLE_PNG_IO=${{ matrix.png_io }} \
+            -DDOKU_TEXT_BUILD_RASTER_BENCH=${{ matrix.build_name == 'ubuntu-gcc' && 'ON' || 'OFF' }} \
             -DDOKU_TEXT_BUILD_TESTS=${{ matrix.build_tests }} \
             -DDOKU_TEXT_BUILD_EXAMPLES=${{ matrix.build_examples }} \
             -DDOKU_TEXT_BUILD_CLI=${{ matrix.build_cli }}
