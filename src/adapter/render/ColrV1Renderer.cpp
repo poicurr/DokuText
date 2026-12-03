@@ -1,4 +1,5 @@
 #include "ColrV1Renderer.hpp"
+#include "OpaqueRadialEncoder.hpp"
 #include "core/RasterProfile.hpp"
 #include "core/ir/ColorMath.hpp"
 
@@ -569,6 +570,7 @@ collectGradientStops(FT_Face face, const FT_ColorLine &colorLine,
   }
 }
 
+template <bool radial = false>
 [[nodiscard]] std::array<uint8_t, 4>
 sampleColorLine(float value, const std::vector<GradientStop> &stops,
                 FT_PaintExtend extend) {
@@ -605,9 +607,18 @@ sampleColorLine(float value, const std::vector<GradientStop> &stops,
   std::array<uint8_t, 4> result{};
   const auto &a = stopA.linear;
   const auto &b = stopB.linear;
-  storePremul(result.data(),
-              {std::lerp(a.r, b.r, factor), std::lerp(a.g, b.g, factor),
-               std::lerp(a.b, b.b, factor), std::lerp(a.a, b.a, factor)});
+  const float red = std::lerp(a.r, b.r, factor);
+  const float green = std::lerp(a.g, b.g, factor);
+  const float blue = std::lerp(a.b, b.b, factor);
+  if constexpr (radial) {
+    RASTER_RECORD(RadialInterpolated, calls, 1);
+    if (stopA.color[3] == 255 && stopB.color[3] == 255) {
+      RASTER_RECORD(RadialOpaque, calls, 1);
+      static const doku::text::detail::OpaqueRadialEncoder encoder;
+      return {encoder.encode(red), encoder.encode(green), encoder.encode(blue), 255};
+    }
+  }
+  storePremul(result.data(), {red, green, blue, std::lerp(a.a, b.a, factor)});
   return result;
 }
 
@@ -1200,7 +1211,7 @@ private:
           continue;
         }
         const auto color =
-            sampleColorLine(*position, stops, gradient.colorline.extend);
+            sampleColorLine<true>(*position, stops, gradient.colorline.extend);
         accumulateColor(idx, coverage, color);
       }
     }

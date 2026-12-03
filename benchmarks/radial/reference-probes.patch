@@ -1,0 +1,40 @@
+--- a/src/adapter/render/ColrV1Renderer.cpp
++++ b/src/adapter/render/ColrV1Renderer.cpp
+@@ -569,6 +569,7 @@
+   }
+ }
+
++template <bool radial = false>
+ [[nodiscard]] std::array<uint8_t, 4>
+ sampleColorLine(float value, const std::vector<GradientStop> &stops,
+                 FT_PaintExtend extend) {
+@@ -605,6 +606,10 @@
+   std::array<uint8_t, 4> result{};
+   const auto &a = stopA.linear;
+   const auto &b = stopB.linear;
++  if constexpr (radial) {
++    RASTER_RECORD(RadialInterpolated, calls, 1);
++    RASTER_RECORD(RadialOpaque, calls, stopA.color[3] == 255 && stopB.color[3] == 255);
++  }
+   storePremul(result.data(),
+               {std::lerp(a.r, b.r, factor), std::lerp(a.g, b.g, factor),
+                std::lerp(a.b, b.b, factor), std::lerp(a.a, b.a, factor)});
+@@ -1200,7 +1205,7 @@
+           continue;
+         }
+         const auto color =
+-            sampleColorLine(*position, stops, gradient.colorline.extend);
++            sampleColorLine<true>(*position, stops, gradient.colorline.extend);
+         accumulateColor(idx, coverage, color);
+       }
+     }
+--- a/src/core/RasterProfile.hpp
++++ b/src/core/RasterProfile.hpp
+@@ -33,6 +33,7 @@
+   X(MaskRender) X(MaskCopy) X(ClipSave) X(ClipMultiply) X(GroupInit) \
+   X(CompositeInit) X(LinearStops) X(RadialStops) X(SweepStops) \
+   X(LinearPixels) X(RadialPixels) X(SweepPixels) X(SolidPixels) \
++  X(RadialInterpolated) X(RadialOpaque) \
+   X(ComposePixels) X(BlendPixels) X(GroupBlit) X(ClipBoxMask) X(ClipBoxFT) X(ClipBoxAlpha)
+
+ enum class Stage {

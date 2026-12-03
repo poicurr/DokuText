@@ -3,8 +3,10 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 using namespace doku::text;
@@ -69,7 +71,8 @@ void atlas(const TextAtlas &a) {
 }
 void capture(const std::filesystem::path &directory, const std::string &name,
              const std::string &font, const std::string &first,
-             const std::string &second, unsigned pixelSize) {
+             const std::string &second, unsigned pixelSize,
+             std::optional<ForegroundColor> foreground = std::nullopt) {
   if (!std::filesystem::is_regular_file(font))
     throw std::runtime_error(font);
   auto file = directory / (name + "-" + std::to_string(pixelSize) + ".bin");
@@ -82,6 +85,7 @@ void capture(const std::filesystem::path &directory, const std::string &name,
   TextLayoutContext layout;
   layout.fontChainId = context.registerFontFallbackChain(chain);
   layout.pixelSize = pixelSize;
+  layout.foregroundColor = foreground;
   auto shape = renderer.shapeLine(layout, first + second);
   auto raster = renderer.rasterizeLine(layout, shape);
   glyphs(raster.glyphs);
@@ -90,9 +94,11 @@ void capture(const std::filesystem::path &directory, const std::string &name,
   TextRequest request;
   request.fontChainId = system.registerFontFallbackChain(chain);
   request.pixelSize = pixelSize;
+  request.foregroundColor = foreground;
   TextAtlasOptions options;
   options.fontChainId = request.fontChainId;
   options.pixelSize = pixelSize;
+  options.foregroundColor = foreground;
   for (bool paragraph : {false, true}) {
     auto textAtlas = system.createAtlas(options);
     request.text = first + (paragraph ? "\n" : "") + second;
@@ -119,10 +125,18 @@ void capture(const std::filesystem::path &directory, const std::string &name,
 } // namespace
 
 int main(int argc, char **argv) try {
-  if (argc != 2)
+  const bool radial = argc == 3 && std::string_view(argv[2]) == "--radial";
+  if (argc != 2 && !radial)
     throw std::runtime_error(
-        "Usage from the repository root: dokutext-parity OUTPUT_DIR");
+        "Usage from the repository root: dokutext-parity OUTPUT_DIR [--radial]");
   std::filesystem::create_directories(argv[1]);
+  if (radial) {
+    for (unsigned px : {32U, 101U, 128U})
+      for (std::uint8_t alpha : {255, 254, 128, 0})
+        capture(argv[1], "radial-" + std::to_string(alpha), "tests/fixtures/colr.ttf",
+                "mn", "o", px, ForegroundColor{231, 79, 24, alpha});
+    return 0;
+  }
   for (unsigned pixelSize : {32U, 100U, 101U, 128U}) {
     capture(argv[1], "clip", "tests/fixtures/clip.ttf", "ABCDEFGH", "IJKLMNOP",
             pixelSize);

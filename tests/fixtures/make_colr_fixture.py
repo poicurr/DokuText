@@ -100,13 +100,20 @@ paints = {
     "k": dict(Format=F.PaintColrLayers, Layers=[solid(red), solid(blue)]),
     "l": dict(Format=F.PaintColrGlyph, Glyph="k"),
 }
+# Mixed resolved alpha intervals, nonconcentric circles and a fractional ClipBox.
+for ch, extend in zip("mno", [ExtendMode.PAD, ExtendMode.REPEAT, ExtendMode.REFLECT]):
+    stops = [(0.15, 0xFFFF, 0.999), (0.42, 7, 1), (0.68, 8, 0.5), (0.85, 7, 0)]
+    if extend != ExtendMode.PAD:
+        stops.insert(2, (0.42, 8, 1))
+    paints[ch] = dict(Format=F.PaintRadialGradient, ColorLine=dict(Extend=extend, ColorStop=stops),
+                      x0=250, y0=300, r0=0, x1=270, y1=320, r1=240)
 shapes = {
     "rect": polygon((100, 200), (100, 600), (400, 600), (400, 200)),
     "mark": polygon((450, 200), (450, 600), (550, 600), (550, 200)),
     "triangle": polygon((100, 200), (100, 600), (405, 205)),
 }
 chars = sorted(set(paints) | {"A", "G", "Y", "Z", "a"})
-order = [".notdef", *chars, *shapes]
+order = [".notdef", *(c for c in chars if c not in "mno"), *shapes, *"mno"]
 font = FontBuilder(1000, isTTF=True)
 font.setupGlyphOrder(order)
 font.setupCharacterMap({ord(c): c for c in chars})
@@ -121,9 +128,11 @@ font.setupPost()
 font.setupMaxp()
 palette = [(1, 0, 0, 1), (0, 0, 1, 1), (1, 0, 0, 128/255),
                                 (0, 0, 1, 0), (0, 0, 0, 1), (1, 1, 1, 1), (0, 0, 1, 128/255)]
+palette.extend([(37/255, 183/255, 91/255, 1), (213/255, 56/255, 149/255, 1)])
 font.font["CPAL"] = buildCPAL([palette, palette], paletteTypes=[0, 2])
 clip_boxes = {c: square for c in "BDEHIJKLMNOPQTXc"}
 clip_boxes["h"] = clip_boxes["k"] = (100, 200, 400, 600)
+clip_boxes.update({c: (13, 17, 593, 587) for c in "mno"})
 colr = buildCOLR(paints, version=1, glyphMap=font.font.getReverseGlyphMap(), clipBoxes=clip_boxes)
 v0_layers = {
     "A": [("rect", half_red)], "F": [("rect", red)], "Y": [("triangle", half_red)],

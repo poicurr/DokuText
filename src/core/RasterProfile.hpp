@@ -33,6 +33,7 @@ struct Metric {
   X(MaskRender) X(MaskCopy) X(ClipSave) X(ClipMultiply) X(GroupInit) \
   X(CompositeInit) X(LinearStops) X(RadialStops) X(SweepStops) \
   X(LinearPixels) X(RadialPixels) X(SweepPixels) X(SolidPixels) \
+  X(RadialInterpolated) X(RadialOpaque) \
   X(ComposePixels) X(BlendPixels) X(GroupBlit) X(ClipBoxMask) X(ClipBoxFT) X(ClipBoxAlpha)
 
 enum class Stage {

@@ -119,6 +119,8 @@ Count quantile(std::vector<Count> values, unsigned percent) {
 using GlyphKey = std::tuple<std::string, unsigned, unsigned>;
 using SlowGlyphs = std::map<GlyphKey, std::vector<Count>>;
 
+bool g_emitSamples = false;
+
 struct Results {
   const Input &input;
   unsigned px;
@@ -183,6 +185,12 @@ struct Results {
             slow[{input.font, px, g.id}].push_back(g.ns);
       }
 #endif
+      if (g_emitSamples) {
+        std::cout << ",\"ns_samples\":[";
+        for (std::size_t j = 0; j < times.size(); ++j)
+          std::cout << (j ? "," : "") << times[j];
+        std::cout << ']';
+      }
       std::cout << "}\n";
     }
   }
@@ -429,9 +437,9 @@ void gradientControls(const std::string &font, int repeats, SlowGlyphs &slow) {
 } // namespace
 
 int main(int argc, char **argv) try {
-  if (argc != 4)
+  if (argc != 4 && argc != 5)
     throw std::runtime_error("Usage from repository root: DokuTextRasterBench "
-                             "repetitions source-commit cpu-model");
+                             "repetitions source-commit cpu-model [--samples|--first-radial-32|--first-radial-128]");
   const int repeats = std::stoi(argv[1]);
   require(repeats >= 3 && repeats % 2 == 1, "use an odd sample count >= 3");
   FT_Library library{};
@@ -459,6 +467,29 @@ int main(int argc, char **argv) try {
       {"fonts/Noto_Color_Emoji/NotoColorEmoji-Regular.ttf", "😀🌈", "🍎🚀", 4,
        0, 0, 4},
   };
+  if (argc == 5) {
+    const std::string mode = argv[4];
+    if (mode == "--first-radial-32" || mode == "--first-radial-128") {
+      const auto &input = inputs[3];
+      DokuTextContext context;
+      DokuText renderer(context);
+      TextLayoutContext layout;
+      layout.fontChainId = context.registerFontFallbackChain(chain(input));
+      layout.pixelSize = mode == "--first-radial-32" ? 32 : 128;
+      auto shape = renderer.shapeLine(layout, input.first + input.second);
+      checkDiagnostics(shape.diagnostics);
+      for (int pass = 0; pass < 2; ++pass) {
+        Sample s;
+        const auto result = measure(s, [&] { return renderer.rasterizeLine(layout, shape); });
+        checkGlyphs(result, input);
+        checkWork(s, input, true, false);
+        std::cout << "{\"pass\":" << pass << ",\"ns\":" << s.ns << "}\n";
+      }
+      return 0;
+    }
+    require(mode == "--samples", "unknown benchmark mode");
+    g_emitSamples = true;
+  }
   SlowGlyphs slow;
   for (const auto &input : inputs) {
     if (!std::filesystem::is_regular_file(input.font)) {

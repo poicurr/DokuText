@@ -8,12 +8,15 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--radial", action="store_true", help="compare the mixed-alpha radial suite")
     args = parser.parse_args()
     expected = {
         f"{name}-{size}.bin"
         for name in ("clip", "colr", "mixed", "repeat", "inter", "noto")
         for size in ((32, 100, 101, 128) if name in ("clip", "colr") else (32, 128))
     }
+    if args.radial:
+        expected = {f"radial-{alpha}-{px}.bin" for alpha in (0, 128, 254, 255) for px in (32, 101, 128)}
     for directory in (args.reference, args.candidate):
         actual = {p.name for p in directory.glob("*.bin")}
         if actual != expected:

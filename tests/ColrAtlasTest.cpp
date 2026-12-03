@@ -61,6 +61,52 @@ Sample render(DokuText &renderer, TextRequest &request, GlyphAtlasCache &cache,
   return readSample(run.glyphs.front(), cache.pages());
 }
 
+void checkMixedRadial() {
+  DokuTextContext context;
+  const std::vector<std::string> fonts = {"tests/fixtures/colr.ttf"};
+  TextRequest request;
+  request.fontChainId = context.registerFontFallbackChain({fonts, fonts, fonts});
+  request.pixelSize = 101;
+  DokuText renderer(context);
+  for (int alpha : {255, 254, 128, 0}) {
+    const ForegroundColor color{231, 79, 24, static_cast<uint8_t>(alpha)};
+    request.foregroundColor = color;
+    GlyphAtlasCache cache;
+    auto draw = [&] { return render(renderer, request, cache, 'm'); };
+#ifdef DOKU_TEXT_RASTER_PROBES
+    doku_test::atlas::RasterObservation observation;
+    const auto pad = observation.run(draw);
+    const auto eligible = observation.sample[profile::Stage::RadialOpaque].calls;
+    if ((eligible > 0) != (alpha == 255) ||
+        observation.sample[profile::Stage::RadialInterpolated].calls <= eligible)
+      throw std::runtime_error("resolved alpha must select per-interval encoding");
+#else
+    const auto pad = draw();
+#endif
+    const auto center = pad.at(25, 30);
+    const Pixel expected = alpha ? Pixel{231, 79, 24, alpha} : Pixel{};
+    if (center != expected || pad.at(56, 52)[3] != 0)
+      throw std::runtime_error("PAD endpoint or resolved foreground alpha");
+    const auto repeat = render(renderer, request, cache, 'n');
+    const auto reflect = render(renderer, request, cache, 'o');
+    if (alpha == 255) {
+      // All three extend modes select the same opaque interval here.
+      const Pixel inside = pad.at(17, 35);
+      if (inside != repeat.at(17, 35) || inside != reflect.at(17, 35) ||
+          inside[3] != 255 || inside[0] == inside[1] || inside[1] == inside[2])
+        throw std::runtime_error("opaque colored radial interval");
+      // REPEAT wraps into the opaque interval at this fractional top edge.
+      const int coverage = repeat.at(26, 59)[3];
+      if (coverage <= 0 || coverage >= 255 || repeat.at(26, 58)[3] != 255)
+        throw std::runtime_error("ClipBox coverage after opaque radial paint");
+    }
+    if (repeat.pixels == pad.pixels || reflect.pixels == repeat.pixels ||
+        !std::any_of(repeat.pixels.begin(), repeat.pixels.end(),
+                     [](Pixel p) { return p[3] > 0 && p[3] < 255; }))
+      throw std::runtime_error("radial extend or fractional coverage");
+  }
+}
+
 void checkNestedClips() {
   DokuTextContext context;
   const std::vector<std::string> fonts = {"tests/fixtures/clip.ttf"};
@@ -165,6 +211,7 @@ void checkNestedClips() {
 } // namespace
 
 int main() try {
+  checkMixedRadial();
   checkNestedClips();
   DokuTextContext context;
   const std::vector<std::string> fonts = {"tests/fixtures/colr.ttf"};

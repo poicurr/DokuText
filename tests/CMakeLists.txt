@@ -24,6 +24,8 @@ endfunction()
 
 add_dokutext_test_with_fonts(DokuTextTestRenderTextApi RenderTextApiTest.cpp)
 add_dokutext_test(DokuTextTestColrAtlas ColrAtlasTest.cpp)
+add_dokutext_test(DokuTextTestOpaqueRadialEncoder OpaqueRadialEncoderTest.cpp)
+target_include_directories(DokuTextTestOpaqueRadialEncoder PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_dokutext_test(DokuTextTestAppendPlanReuse AppendPlanReuseTest.cpp)
 add_dokutext_test(DokuTextTestLowLevelAtlasUpdate LowLevelAtlasUpdateTest.cpp)
 target_include_directories(DokuTextTestLowLevelAtlasUpdate PRIVATE ${PROJECT_SOURCE_DIR}/src)

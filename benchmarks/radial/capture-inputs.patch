@@ -1,0 +1,30 @@
+--- a/src/adapter/render/ColrV1Renderer.cpp
++++ b/src/adapter/render/ColrV1Renderer.cpp
+@@ -5,6 +5,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
++#include <fstream>
+ #include <iomanip>
+ #include <iostream>
+ #include <limits>
+@@ -1236,6 +1237,19 @@
+                                 std::lerp(lo.linear.a, hi.linear.a, f)});
+         expected.push_back(colors[i]);
+       }
++      if (expected.size() == 10437) {
++        static const bool captured = [&] {
++          std::ofstream out("noto-radial-inputs.bin", std::ios::binary);
++          out.exceptions(std::ios::failbit | std::ios::badbit);
++          for (std::size_t i = 0; i < expected.size(); ++i) {
++            for (float channel : {interpolated[i].r, interpolated[i].g,
++                                  interpolated[i].b, interpolated[i].a})
++              out.write(reinterpret_cast<const char *>(&channel), sizeof(float));
++            out.write(reinterpret_cast<const char *>(expected[i].data()), 4);
++          }
++          return true;
++        }();
++      }
+       std::vector<float> solved(points.size());
+       std::vector<std::array<uint8_t, 4>> sampled(parameters.size()), stored(expected.size());
+       {
