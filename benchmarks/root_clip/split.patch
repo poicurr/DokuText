@@ -1,0 +1,70 @@
+diff --git a/src/adapter/render/ColrV1Renderer.cpp b/src/adapter/render/ColrV1Renderer.cpp
+index 69c2f11..8236604 100644
+--- a/src/adapter/render/ColrV1Renderer.cpp
++++ b/src/adapter/render/ColrV1Renderer.cpp
+@@ -1328,6 +1328,8 @@ private:
+   }
+
+   void pushClipMask(const AlphaMask &mask) {
++    using namespace doku::text::profile;
++    const bool root = m_clipStack.empty();
+     bump(m_stats ? &m_stats->m_clipPushes : nullptr);
+     {
+       RASTER_SCOPE(ClipSave, m_clipMask.width, m_clipMask.height, 1);
+@@ -1339,14 +1341,29 @@ private:
+     RASTER_SCOPE(ClipMultiply, overlap.x1 - overlap.x0,
+                  overlap.y1 - overlap.y0);
+     // Gradients read the full mask, including zeros outside the overlap.
+-    AlphaMask combined = makeFullMask(mask.width, mask.height, 0U);
++    if (overlap.x0 == overlap.x1 || overlap.y0 == overlap.y1) {
++      if (root) {
++        RASTER_RECORD(RootClipEmpty, calls, 1);
++      } else {
++        RASTER_RECORD(NestedClipEmpty, calls, 1);
++      }
++    }
++    AlphaMask combined = [&] {
++      Scope init(root ? Stage::RootClipInit : Stage::NestedClipInit,
++                 mask.width, mask.height, 1);
++      return makeFullMask(mask.width, mask.height, 0U);
++    }();
+     RASTER_RECORD(ClipMultiply, bytes, combined.data.size());
+     combined.bounds = overlap;
+-    for (int y = overlap.y0; y < overlap.y1; ++y) {
+-      for (int x = overlap.x0; x < overlap.x1; ++x) {
+-        const std::size_t i = static_cast<std::size_t>(y) * mask.width + x;
+-        combined.data[i] = static_cast<uint8_t>(
+-            (m_clipMask.data[i] * mask.data[i] + 127) / 255);
++    {
++      Scope product(root ? Stage::RootClipProduct : Stage::NestedClipProduct,
++                    overlap.x1 - overlap.x0, overlap.y1 - overlap.y0);
++      for (int y = overlap.y0; y < overlap.y1; ++y) {
++        for (int x = overlap.x0; x < overlap.x1; ++x) {
++          const std::size_t i = static_cast<std::size_t>(y) * mask.width + x;
++          combined.data[i] = static_cast<uint8_t>(
++              (m_clipMask.data[i] * mask.data[i] + 127) / 255);
++        }
+       }
+     }
+     m_clipMask = std::move(combined);
+@@ -1357,6 +1374,7 @@ private:
+     if (m_clipStack.empty()) {
+       throw std::runtime_error("クリップスタックの整合性が崩れています");
+     }
++    RASTER_RECORD(ClipRestore, calls, 1);
+     m_clipMask = std::move(m_clipStack.back());
+     m_clipStack.pop_back();
+     log("pop clip mask");
+diff --git a/src/core/RasterProfile.hpp b/src/core/RasterProfile.hpp
+index 5632fca..096beaa 100644
+--- a/src/core/RasterProfile.hpp
++++ b/src/core/RasterProfile.hpp
+@@ -32,6 +32,8 @@ struct Metric {
+   X(PlanRetained) X(PlanLimit) X(PlanReuse) \
+   X(PlanLookup) X(Paint) X(GraphBounds) X(BoundsLoad) X(RootImage) X(RootMask) X(MaskInit) X(MaskLoad) \
+   X(MaskRender) X(MaskCopy) X(ClipSave) X(ClipMultiply) X(GroupInit) \
++  X(RootClipInit) X(NestedClipInit) X(RootClipProduct) X(NestedClipProduct) \
++  X(RootClipEmpty) X(NestedClipEmpty) X(ClipRestore) \
+   X(CompositeInit) X(LinearStops) X(RadialStops) X(SweepStops) \
+   X(LinearPixels) X(RadialPixels) X(SweepPixels) X(SolidPixels) \
+   X(SolidSourceDecode) X(RadialInterpolated) X(RadialOpaque) \
