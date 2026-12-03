@@ -1,5 +1,9 @@
 #include <DokuText/DokuText.hpp>
 
+#ifdef DOKU_TEXT_RASTER_PROBES
+#include "AtlasTestChecks.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -57,9 +61,111 @@ Sample render(DokuText &renderer, TextRequest &request, GlyphAtlasCache &cache,
   return readSample(run.glyphs.front(), cache.pages());
 }
 
+void checkNestedClips() {
+  DokuTextContext context;
+  const std::vector<std::string> fonts = {"tests/fixtures/clip.ttf"};
+  TextRequest request;
+  request.fontChainId =
+      context.registerFontFallbackChain({fonts, fonts, fonts});
+  request.pixelSize = 100;
+  DokuText renderer(context);
+  GlyphAtlasCache cache;
+  auto sample = [&](char ch) { return render(renderer, request, cache, ch); };
+  auto check = [](bool ok, const char *message) {
+    if (!ok)
+      throw std::runtime_error(message);
+  };
+  auto same = [&](const Sample &a, const Sample &b) {
+    check(a.glyph.glyph.bearingX == b.glyph.glyph.bearingX &&
+              a.glyph.glyph.bearingY == b.glyph.glyph.bearingY &&
+              a.glyph.glyph.advance == b.glyph.glyph.advance &&
+              a.width() == b.width() && a.height() == b.height() &&
+              a.pixels == b.pixels,
+          "nested clip differs from equivalent graph");
+  };
+  const auto partial = sample('A'); // Two rectangles clip a gradient.
+  same(partial, sample('B')); // One rectangle of their exact intersection.
+  check(partial.painted() == 15 * 20 && partial.at(25, 30)[3] == 255 &&
+            partial.at(39, 49)[3] == 255 &&
+            partial.at(25, 30) != partial.at(39, 49),
+        "gradient intersection or stride");
+  for (char ch : {'C', 'P'}) {
+#ifdef DOKU_TEXT_RASTER_PROBES
+    doku_test::atlas::RasterObservation op;
+    const auto empty = op.run([&] { return sample(ch); });
+    using enum profile::Stage;
+    check(op.sample[MaskLoad].calls == 2 && op.sample[MaskRender].calls == 2 &&
+              op.sample[ClipMultiply].calls == 2 &&
+              op.sample[ClipMultiply].pixels < op.sample[ClipMultiply].bytes &&
+              op.sample[ClipMultiply].bytes == 2 * 60 * 60,
+          "disjoint clips must rasterize both outlines and initialize both "
+          "masks");
+    if (ch == 'P') {
+      check(op.sample[SolidPixels].calls == 1 &&
+                op.sample[SolidPixels].pixels == 0,
+            "empty solid must be visited without scanning pixels");
+    } else {
+      check(op.sample[LinearPixels].calls == 1 &&
+                op.sample[LinearPixels].pixels == 60 * 60,
+            "gradient under empty clip must still visit the full mask");
+    }
+#else
+    const auto empty = sample(ch);
+#endif
+    check(empty.painted() == 0, "disjoint clips leaked coverage");
+  }
+  const auto sibling = sample('D');
+  same(sibling, sample('E'));
+  check(sibling.at(12, 12) == Pixel{255, 0, 0, 128} &&
+            sibling.at(45, 15) == Pixel{},
+        "inner pop did not restore outer clip");
+  const auto full = sample('H');
+  check(full.painted() == 60 * 60, "root solid did not cover the clip box");
+  same(sample('F'), full); // Entire translated outline outside the bitmap.
+  same(sample('G'), full); // Empty outline.
+  const auto shifted = sample('I');
+  same(shifted, sample('J'));
+  check(shifted.at(0, 59) == Pixel{255, 0, 0, 255} &&
+            shifted.at(24, 40)[3] > 0 && shifted.at(24, 40)[3] < 255 &&
+            shifted.at(25, 40) == Pixel{} && shifted.at(0, 22) == Pixel{},
+        "negative fractional translation across top and left edges");
+  const auto composite = sample('K');
+  same(composite, sample('L'));
+  check(composite.at(11, 12) == Pixel{255, 0, 0, 255} &&
+            composite.at(46, 12) == Pixel{0, 0, 255, 255},
+        "clip across composite and sibling");
+
+  request.text = "AM";
+  const auto failed = renderer.prepareLine(request, cache);
+  check(std::ranges::any_of(failed.diagnostics,
+                            [](const Diagnostic &d) {
+                              return d.code ==
+                                         DiagnosticCode::MissingGlyphCluster &&
+                                     d.lineIndex == 0 && d.clusterIndex == 1 &&
+                                     d.clusterText == "M";
+                            }) &&
+            failed.glyphs.size() == 1 &&
+            failed.glyphs.front().clusterIndex == 0,
+        "invalid paint under disjoint clips must still fail");
+
+  request.pixelSize = 101;
+  const auto nested = sample('N'), single = sample('O');
+  check(single.width() == nested.width() && single.height() == nested.height(),
+        "fractional clip dimensions");
+  bool partialEdge = false;
+  for (std::size_t i = 0; i < single.pixels.size(); ++i) {
+    const int a = single.pixels[i][3];
+    partialEdge |= a > 0 && a < 255;
+    check(nested.pixels[i][3] == (a * a + 127) / 255,
+          "nested antialiased coverage rounding");
+  }
+  check(partialEdge, "fractional outline needs an antialiased edge");
+}
+
 } // namespace
 
-int main() {
+int main() try {
+  checkNestedClips();
   DokuTextContext context;
   const std::vector<std::string> fonts = {"tests/fixtures/colr.ttf"};
   TextRequest request;
@@ -352,4 +458,7 @@ int main() {
         "second baked foreground");
 
   return failures == 0 ? 0 : 1;
+} catch (const std::exception &e) {
+  std::cerr << "ColrAtlas: " << e.what() << '\n';
+  return 1;
 }

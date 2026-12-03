@@ -44,9 +44,28 @@ struct AffineTransform {
   float dy = 0.0F;
 };
 
+// Half-open pixel coordinates relative to the top-left of the mask.
+struct MaskRect {
+  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+
+  [[nodiscard]] MaskRect intersect(std::int64_t left, std::int64_t top,
+                                   std::int64_t right,
+                                   std::int64_t bottom) const {
+    left = std::max<std::int64_t>(left, x0);
+    top = std::max<std::int64_t>(top, y0);
+    right = std::min<std::int64_t>(right, x1);
+    bottom = std::min<std::int64_t>(bottom, y1);
+    if (left >= right || top >= bottom)
+      return {};
+    return {static_cast<int>(left), static_cast<int>(top),
+            static_cast<int>(right), static_cast<int>(bottom)};
+  }
+};
+
 struct AlphaMask {
   int width = 0;
   int height = 0;
+  MaskRect bounds; // All coverage outside this rectangle is zero.
   std::vector<uint8_t> data;
 };
 
@@ -478,6 +497,7 @@ resolveColor(const ColorPalette &palette, const FT_ColorIndex &colorIndex) {
   AlphaMask mask;
   mask.width = width;
   mask.height = height;
+  mask.bounds = {0, 0, width, height};
   mask.data.assign(static_cast<std::size_t>(width) *
                        static_cast<std::size_t>(height),
                    value);
@@ -1258,10 +1278,11 @@ private:
   }
 
   void blendSolid(const std::array<uint8_t, 4> &color) {
-    RASTER_SCOPE(SolidPixels, m_width, m_height);
-    for (int y = 0; y < m_height; ++y) {
-      for (int x = 0; x < m_width; ++x) {
-        const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
+    const auto &bounds = m_clipMask.bounds;
+    RASTER_SCOPE(SolidPixels, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    for (int y = bounds.y0; y < bounds.y1; ++y) {
+      for (int x = bounds.x0; x < bounds.x1; ++x) {
+        const std::size_t idx = static_cast<std::size_t>(y) * m_width + x;
         const float coverage =
             static_cast<float>(m_clipMask.data[idx]) / 255.0F;
         if (coverage <= 0.0F) {
@@ -1315,17 +1336,21 @@ private:
       RASTER_SCOPE(ClipSave, m_clipMask.width, m_clipMask.height, 1);
       m_clipStack.push_back(m_clipMask);
     }
-    RASTER_SCOPE(ClipMultiply, mask.width, mask.height, 1);
-    AlphaMask combined;
-    combined.width = mask.width;
-    combined.height = mask.height;
-    combined.data.resize(mask.data.size());
-    for (std::size_t i = 0; i < mask.data.size(); ++i) {
-      combined.data[i] =
-          static_cast<uint8_t>((static_cast<int>(m_clipMask.data[i]) *
-                                    static_cast<int>(mask.data[i]) +
-                                127) /
-                               255);
+    const auto &child = mask.bounds;
+    const MaskRect overlap =
+        m_clipMask.bounds.intersect(child.x0, child.y0, child.x1, child.y1);
+    RASTER_SCOPE(ClipMultiply, overlap.x1 - overlap.x0,
+                 overlap.y1 - overlap.y0);
+    // Gradients read the full mask, including zeros outside the overlap.
+    AlphaMask combined = makeFullMask(mask.width, mask.height, 0U);
+    RASTER_RECORD(ClipMultiply, bytes, combined.data.size());
+    combined.bounds = overlap;
+    for (int y = overlap.y0; y < overlap.y1; ++y) {
+      for (int x = overlap.x0; x < overlap.x1; ++x) {
+        const std::size_t i = static_cast<std::size_t>(y) * mask.width + x;
+        combined.data[i] = static_cast<uint8_t>(
+            (m_clipMask.data[i] * mask.data[i] + 127) / 255);
+      }
     }
     m_clipMask = std::move(combined);
     log("push clip mask");
@@ -1418,17 +1443,19 @@ private:
 
     const FT_GlyphSlot slot = m_face->glyph;
     const FT_Bitmap &bitmap = slot->bitmap;
-    const int destX = slot->bitmap_left - m_bounds.minX;
-    const int destY = m_bounds.maxY - slot->bitmap_top;
+    const std::int64_t destX = std::int64_t{slot->bitmap_left} - m_bounds.minX;
+    const std::int64_t destY = std::int64_t{m_bounds.maxY} - slot->bitmap_top;
+    mask.bounds = mask.bounds.intersect(destX, destY, destX + bitmap.width,
+                                        destY + bitmap.rows);
     RASTER_SCOPE(MaskCopy, bitmap.width, bitmap.rows, 1);
     for (int y = 0; y < static_cast<int>(bitmap.rows); ++y) {
-      const int targetY = destY + y;
+      const auto targetY = destY + y;
       if (targetY < 0 || targetY >= m_height) {
         continue;
       }
       const uint8_t *srcRow = bitmapRow(bitmap, y);
       for (int x = 0; x < static_cast<int>(bitmap.width); ++x) {
-        const int targetX = destX + x;
+        const auto targetX = destX + x;
         if (targetX < 0 || targetX >= m_width) {
           continue;
         }
