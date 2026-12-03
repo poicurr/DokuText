@@ -1,0 +1,128 @@
+diff --git a/benchmarks/RasterBench.cpp b/benchmarks/RasterBench.cpp
+index bf4fd1c..db0f202 100644
+--- a/benchmarks/RasterBench.cpp
++++ b/benchmarks/RasterBench.cpp
+@@ -496,6 +496,34 @@ int main(int argc, char **argv) try {
+       return 0;
+     }
+ #endif
++    if (mode == "--solve-noto" || mode == "--solve-fixture") {
++      auto capture = [&](const Input &input, unsigned px, std::uint8_t alpha) {
++        DokuTextContext context;
++        DokuText renderer(context);
++        TextLayoutContext layout;
++        layout.fontChainId = context.registerFontFallbackChain(chain(input));
++        layout.pixelSize = px;
++        if (mode == "--solve-fixture")
++          layout.foregroundColor = ForegroundColor{231, 79, 24, alpha};
++        auto shape = renderer.shapeLine(layout, input.first + input.second);
++        checkDiagnostics(shape.diagnostics);
++        std::cout << "{\"input\":\"" << input.first + input.second
++                  << "\",\"px\":" << px << ",\"alpha\":" << unsigned(alpha) << "}\n";
++        const auto result = renderer.rasterizeLine(layout, shape);
++        checkGlyphs(result, input);
++      };
++      for (unsigned px : {32U, 128U}) {
++        if (mode == "--solve-noto") {
++          capture(inputs[3], px, 255);
++          continue;
++        }
++        for (std::uint8_t alpha : {255, 128, 0}) {
++          capture({fixture, "JKmno", "", 5, 0, 0, 5}, px, alpha);
++          capture({"build/radial-solve/solve-fixture.ttf", "qrs", "", 3, 0, 0, 3}, px, alpha);
++        }
++      }
++      return 0;
++    }
+     if (mode == "--solid-noto" || mode == "--solid-apis") {
+       g_emitSamples = true;
+       SlowGlyphs slow;
+diff --git a/src/adapter/render/ColrV1Renderer.cpp b/src/adapter/render/ColrV1Renderer.cpp
+index 1f472b0..506bd0d 100644
+--- a/src/adapter/render/ColrV1Renderer.cpp
++++ b/src/adapter/render/ColrV1Renderer.cpp
+@@ -5,6 +5,10 @@
+ #include "core/ir/ColorMath.hpp"
+
+ #include <algorithm>
++#include <bit>
++#include <chrono>
++#include <cstdlib>
++#include <fstream>
+ #include <cmath>
+ #include <cstdint>
+ #include <iomanip>
+@@ -641,6 +645,8 @@ solveRadialParameter(Vec2 point, Vec2 c0, Vec2 c1, float r0, float r1) {
+   return valid(std::min(first, second));
+ }
+
++#include "../../../benchmarks/radial/SolveReplay.hpp"
++
+ [[nodiscard]] float normalizeAngle(float angle) {
+   const float twoPi = 2.0F * kPi;
+   float normalized = std::fmod(angle, twoPi);
+@@ -1177,6 +1183,8 @@ private:
+     const Vec2 c1 = fixedVec(gradient.c1);
+     const float r0 = fixed16Dot16ToFloat(gradient.r0);
+     const float r1 = fixed16Dot16ToFloat(gradient.r1);
++    const char *replayMode = std::getenv("DOKU_RADIAL_REPLAY");
++    std::vector<RadialQuery> queries;
+     RASTER_SCOPE(RadialPixels, m_width, m_height);
+     for (int y = 0; y < m_height; ++y) {
+       for (int x = 0; x < m_width; ++x) {
+@@ -1190,13 +1198,20 @@ private:
+         const Vec2 localPoint = apply(inverse, devicePoint);
+         const auto position = solveRadialParameter(localPoint, c0, c1, r0, r1);
+         if (!position) {
++          if (replayMode)
++            queries.push_back({localPoint, std::nullopt});
+           continue;
+         }
+         const auto color =
+             sampleColorLine<true>(*position, stops, gradient.colorline.extend);
++        if (replayMode)
++          queries.push_back({localPoint, position, color});
+         accumulateColor(idx, coverage, color);
+       }
+     }
++    if (replayMode)
++      replayRadial(queries, c0, c1, r0, r1, stops, gradient.colorline.extend,
++                   inverse, m_face->size->metrics.y_ppem, replayMode);
+   }
+
+   void paintSweepGradient(const FT_PaintSweepGradient &gradient) {
+diff --git a/tests/fixtures/make_colr_fixture.py b/tests/fixtures/make_colr_fixture.py
+index 195de12..45657cc 100644
+--- a/tests/fixtures/make_colr_fixture.py
++++ b/tests/fixtures/make_colr_fixture.py
+@@ -107,6 +107,15 @@ for ch, extend in zip("mno", [ExtendMode.PAD, ExtendMode.REPEAT, ExtendMode.REFL
+         stops.insert(2, (0.42, 8, 1))
+     paints[ch] = dict(Format=F.PaintRadialGradient, ColorLine=dict(Extend=extend, ColorStop=stops),
+                       x0=250, y0=300, r0=0, x1=270, y1=320, r1=240)
++# Diagnostic-only concentric variants using the original mixed-alpha stops.
++for ch, source, transform in [
++    ("q", "m", dict(Format=F.PaintTranslate, dx=37, dy=-61)),
++    ("r", "n", dict(Format=F.PaintRotateAroundCenter, angle=37, centerX=250, centerY=300)),
++    ("s", "o", dict(Format=F.PaintScaleAroundCenter, scaleX=0.75, scaleY=1.25,
++                    centerX=250, centerY=300)),
++]:
++    radial = dict(paints[source], x1=250, y1=300)
++    paints[ch] = dict(transform, Paint=radial)
+ # Foreground over translucent red. The sloped edge supplies partial coverage.
+ paints["p"] = dict(Format=F.PaintColrLayers, Layers=[
+     glyph(solid(half_red)), glyph(dict(Format=F.PaintSolid, PaletteIndex=0xFFFF, Alpha=0.5), "triangle")])
+@@ -135,7 +144,7 @@ palette.extend([(37/255, 183/255, 91/255, 1), (213/255, 56/255, 149/255, 1)])
+ font.font["CPAL"] = buildCPAL([palette, palette], paletteTypes=[0, 2])
+ clip_boxes = {c: square for c in "BDEHIJKLMNOPQTXc"}
+ clip_boxes["h"] = clip_boxes["k"] = (100, 200, 400, 600)
+-clip_boxes.update({c: (13, 17, 593, 587) for c in "mno"})
++clip_boxes.update({c: (13, 17, 593, 587) for c in "mnoqrs"})
+ colr = buildCOLR(paints, version=1, glyphMap=font.font.getReverseGlyphMap(), clipBoxes=clip_boxes)
+ v0_layers = {
+     "A": [("rect", half_red)], "F": [("rect", red)], "Y": [("triangle", half_red)],
+@@ -145,4 +154,4 @@ populateCOLRv0(colr.table, v0_layers, font.font.getReverseGlyphMap())
+ font.font["COLR"] = colr
+ font.font.recalcTimestamp = False
+ font.font["head"].created = font.font["head"].modified = 2082844800
+-font.save(Path(__file__).with_name("colr.ttf"))
++font.save(Path("build/radial-solve/solve-fixture.ttf"))
