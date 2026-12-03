@@ -231,7 +231,7 @@ void checkPrepareWork(const Sample &s, const Input &input, PrepareState state,
 #endif
 }
 
-template <bool Paragraph> void runSystem(Results &r, TextRequest request) {
+template <bool Paragraph> void runSystem(Results &r, TextRequest request, bool directOnly) {
   const auto &input = r.input;
   const char *api =
       Paragraph ? "TextSystem::prepareText" : "TextSystem::prepareLine";
@@ -243,7 +243,7 @@ template <bool Paragraph> void runSystem(Results &r, TextRequest request) {
   };
   // Every cold sample creates a fresh system. Context construction and chain
   // registration are setup; lazy face creation is inside the first prepare.
-  for (int i = 0; i < r.repeats; ++i) {
+  for (int i = 0; !directOnly && i < r.repeats; ++i) {
     TextSystem fresh;
     request.fontChainId = fresh.registerFontFallbackChain(chain(input));
     auto atlas = fresh.createAtlas(options(request.fontChainId));
@@ -275,6 +275,8 @@ template <bool Paragraph> void runSystem(Results &r, TextRequest request) {
       auto empty = system.createAtlas(o);
       r.add(api, "empty", i, run(empty, PrepareState::Empty));
     }
+    if (directOnly)
+      continue;
     r.add(api, "registered", i, run(registered, PrepareState::Registered));
     auto planned = system.createAtlas(o);
     Sample plan;
@@ -317,7 +319,7 @@ template <bool Paragraph> void runSystem(Results &r, TextRequest request) {
   }
 }
 
-template <bool Paragraph> void runLow(Results &r, TextRequest request) {
+template <bool Paragraph> void runLow(Results &r, TextRequest request, bool directOnly) {
   DokuTextContext context;
   DokuText renderer(context);
   request.fontChainId = context.registerFontFallbackChain(chain(r.input));
@@ -364,6 +366,8 @@ template <bool Paragraph> void runLow(Results &r, TextRequest request) {
       r.add(Paragraph ? "DokuText::rasterizeText" : "DokuText::rasterizeLine",
             "shaped", i, std::move(s));
     }
+    if (directOnly)
+      continue;
     for (bool hit : {false, true}) {
       GlyphAtlasCache empty;
       auto &atlas = hit ? registered : empty;
@@ -402,13 +406,15 @@ template <bool Paragraph> void runLow(Results &r, TextRequest request) {
 }
 
 template <bool Paragraph>
-void run(const Input &input, unsigned px, int repeats, SlowGlyphs &slow) {
+void run(const Input &input, unsigned px, int repeats, SlowGlyphs &slow,
+         bool directOnly = false) {
   TextRequest request;
   request.text = input.first + (Paragraph ? "\n" : "") + input.second;
   request.pixelSize = px;
   Results results{input, px, Paragraph, repeats};
-  runSystem<Paragraph>(results, request);
-  runLow<Paragraph>(results, request);
+  runSystem<Paragraph>(results, request, directOnly);
+  if (!directOnly || !Paragraph)
+    runLow<Paragraph>(results, request, directOnly);
   results.print(slow);
 }
 
@@ -470,13 +476,27 @@ int main(int argc, char **argv) try {
   };
   if (argc == 5) {
     const std::string mode = argv[4];
-    if (mode == "--first-radial-32" || mode == "--first-radial-128") {
-      const auto &input = inputs[3];
+    if (mode == "--solid-noto" || mode == "--solid-apis") {
+      g_emitSamples = true;
+      SlowGlyphs slow;
+      for (const auto &input : inputs) {
+        if (mode == "--solid-noto" && input.font != inputs[3].font)
+          continue;
+        for (unsigned px : {32U, 128U}) {
+          run<false>(input, px, repeats, slow, true);
+          run<true>(input, px, repeats, slow, true);
+        }
+      }
+      return 0;
+    }
+    const bool firstSolid = mode == "--first-solid-32" || mode == "--first-solid-128";
+    if (firstSolid || mode == "--first-radial-32" || mode == "--first-radial-128") {
+      const Input input = firstSolid ? Input{fixture, "h", "", 1, 0, 0, 1} : inputs[3];
       DokuTextContext context;
       DokuText renderer(context);
       TextLayoutContext layout;
       layout.fontChainId = context.registerFontFallbackChain(chain(input));
-      layout.pixelSize = mode == "--first-radial-32" ? 32 : 128;
+      layout.pixelSize = mode.ends_with("-32") ? 32 : 128;
       auto shape = renderer.shapeLine(layout, input.first + input.second);
       checkDiagnostics(shape.diagnostics);
       for (int pass = 0; pass < 2; ++pass) {

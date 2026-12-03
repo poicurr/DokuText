@@ -10,6 +10,7 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--radial", action="store_true", help="compare the mixed-alpha radial suite")
     parser.add_argument("--clusters", action="store_true", help="compare the cluster image suite")
+    parser.add_argument("--solid", action="store_true", help="compare layered foreground solids")
     args = parser.parse_args()
     expected = {
         f"{name}-{size}.bin"
@@ -20,6 +21,8 @@ def main():
         expected = {f"radial-{alpha}-{px}.bin" for alpha in (0, 128, 254, 255) for px in (32, 101, 128)}
     if args.clusters:
         expected = {f"{name}-{px}.bin" for name in ("positioned", "coverage") for px in (32, 128)}
+    if args.solid:
+        expected = {f"solid-{alpha}-101.bin" for alpha in (0, 128, 255)}
     for directory in (args.reference, args.candidate):
         actual = {p.name for p in directory.glob("*.bin")}
         if actual != expected:

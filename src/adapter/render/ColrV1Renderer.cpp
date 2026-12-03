@@ -1291,6 +1291,9 @@ private:
   void blendSolid(const std::array<uint8_t, 4> &color) {
     const auto &bounds = m_clipMask.bounds;
     RASTER_SCOPE(SolidPixels, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    const std::array sourceLinear{linearChannel(color[0]), linearChannel(color[1]),
+                                  linearChannel(color[2])};
+    RASTER_RECORD(SolidSourceDecode, calls, sourceLinear.size());
     for (int y = bounds.y0; y < bounds.y1; ++y) {
       for (int x = bounds.x0; x < bounds.x1; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y) * m_width + x;
@@ -1299,7 +1302,9 @@ private:
         if (coverage <= 0.0F) {
           continue;
         }
-        accumulateColor(idx, coverage, color);
+        doku::text::detail::sourceOver(currentTarget().rgba().data() + 4U * idx,
+                                       color.data(), coverage,
+                                       [&](int c) { return sourceLinear[c]; });
       }
     }
   }

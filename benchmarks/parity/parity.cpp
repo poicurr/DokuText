@@ -127,10 +127,19 @@ void capture(const std::filesystem::path &directory, const std::string &name,
 int main(int argc, char **argv) try {
   const bool radial = argc == 3 && std::string_view(argv[2]) == "--radial";
   const bool clusters = argc == 3 && std::string_view(argv[2]) == "--clusters";
-  if (argc != 2 && !radial && !clusters)
+  const bool solid = argc == 3 && std::string_view(argv[2]) == "--solid";
+  if (argc != 2 && !radial && !clusters && !solid)
     throw std::runtime_error(
-        "Usage from the repository root: dokutext-parity OUTPUT_DIR [--radial|--clusters]");
+        "Usage from the repository root: dokutext-parity OUTPUT_DIR [--radial|--clusters|--solid]");
   std::filesystem::create_directories(argv[1]);
+  if (solid) {
+    for (const ForegroundColor fg : {ForegroundColor{255, 0, 0, 128},
+                                     ForegroundColor{19, 0, 137, 255},
+                                     ForegroundColor{19, 87, 137, 0}})
+      capture(argv[1], "solid-" + std::to_string(fg[3]), "tests/fixtures/colr.ttf",
+              "pzh", "pWb", 101, fg);
+    return 0;
+  }
   if (clusters) {
     for (unsigned px : {32U, 128U}) {
       capture(argv[1], "positioned", "tests/fixtures/plan.ttf", "PA\u20e3", "P ", px);

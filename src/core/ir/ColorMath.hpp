@@ -32,8 +32,9 @@ inline std::uint8_t srgbChannel(float linear) {
 }
 
 // Both buffers store straight sRGB. Coverage only modulates source alpha.
+template <typename SourceLinear>
 inline void sourceOver(std::uint8_t *dst, const std::uint8_t *src,
-                       float coverage = 1.0F) {
+                       float coverage, SourceLinear sourceLinear) {
   const float alpha = src[3] / 255.0F * coverage;
   if (alpha == 0.0F) {
     return;
@@ -48,11 +49,16 @@ inline void sourceOver(std::uint8_t *dst, const std::uint8_t *src,
   for (int c = 0; c < 3; ++c) {
     if (src[c] != dst[c]) {
       dst[c] = srgbChannel(
-          (linearChannel(src[c]) * alpha + linearChannel(dst[c]) * remaining) /
+          (sourceLinear(c) * alpha + linearChannel(dst[c]) * remaining) /
           out);
     }
   }
   dst[3] = unitByte(out);
+}
+
+inline void sourceOver(std::uint8_t *dst, const std::uint8_t *src,
+                       float coverage = 1.0F) {
+  sourceOver(dst, src, coverage, [src](int c) { return linearChannel(src[c]); });
 }
 
 } // namespace doku::text::detail

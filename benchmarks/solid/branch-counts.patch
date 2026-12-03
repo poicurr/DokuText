@@ -1,0 +1,32 @@
+--- a/src/core/RasterProfile.hpp
++++ b/src/core/RasterProfile.hpp
+@@ -21,4 +21,5 @@
+ #define DOKU_RASTER_METRICS(X) \
+   X(FaceInit) X(ShapeLine) X(ShapeText) X(Clusters) \
++  X(SolidUncovered) X(SolidZero) X(SolidDstClear) X(SolidOpaque) X(SolidMixed) X(SolidChannels) \
+   X(AtlasLookup) X(AtlasHit) X(AtlasMiss) X(PendingReuse) \
+   X(GlyphLookup) X(GlyphHit) X(GlyphMiss) X(SingleGlyph) \
+--- a/src/adapter/render/ColrV1Renderer.cpp
++++ b/src/adapter/render/ColrV1Renderer.cpp
+@@ -1297,4 +1297,21 @@
+         const float coverage =
+             static_cast<float>(m_clipMask.data[idx]) / 255.0F;
++#ifdef DOKU_TEXT_RASTER_PROBES
++        const auto *dst = currentTarget().rgba().data() + 4U * idx;
++        const float alpha = color[3] / 255.0F * coverage;
++        if (coverage == 0.0F) {
++          RASTER_RECORD(SolidUncovered, calls, 1);
++        } else if (alpha == 0.0F) {
++          RASTER_RECORD(SolidZero, calls, 1);
++        } else if (dst[3] == 0) {
++          RASTER_RECORD(SolidDstClear, calls, 1);
++        } else if (alpha == 1.0F) {
++          RASTER_RECORD(SolidOpaque, calls, 1);
++        } else {
++          RASTER_RECORD(SolidMixed, calls, 1);
++          RASTER_RECORD(SolidChannels, calls,
++                        (color[0] != dst[0]) + (color[1] != dst[1]) + (color[2] != dst[2]));
++        }
++#endif
+         if (coverage <= 0.0F) {
+           continue;

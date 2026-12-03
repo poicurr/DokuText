@@ -403,6 +403,17 @@ int main() try {
             Pixel{255, 0, 0, 32},
         "foreground color stop alpha and interpolation");
 
+  // The foreground triangle covers part of the same translucent red rectangle.
+  request.foregroundColor = ForegroundColor{0, 0, 255, 255};
+  const auto overlap = render(renderer, request, cache, 'p');
+  check(overlap.at(20, 30) == Pixel{156, 0, 213, 192} &&
+            overlap.at(38, 57) == Pixel{255, 0, 0, 128} &&
+            std::any_of(overlap.pixels.begin(), overlap.pixels.end(), [](Pixel p) {
+              return p[1] == 0 && p[2] > 0 && p[3] > 128 && p[3] < 192;
+            }), "layered Solid direct store, overlap and antialiased boundary");
+  request.foregroundColor = translucentRed;
+  check(render(renderer, request, cache, 'p').at(20, 30) == Pixel{255, 0, 0, 160},
+        "layered Solid same RGB with changed foreground");
   request.foregroundColor = translucentBlue;
   const auto v1Blue = render(renderer, request, cache, 'b');
   check(v1Blue.at(20, 30) == Pixel{0, 0, 255, 64} &&

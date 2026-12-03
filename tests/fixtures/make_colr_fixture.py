@@ -107,13 +107,16 @@ for ch, extend in zip("mno", [ExtendMode.PAD, ExtendMode.REPEAT, ExtendMode.REFL
         stops.insert(2, (0.42, 8, 1))
     paints[ch] = dict(Format=F.PaintRadialGradient, ColorLine=dict(Extend=extend, ColorStop=stops),
                       x0=250, y0=300, r0=0, x1=270, y1=320, r1=240)
+# Foreground over translucent red. The sloped edge supplies partial coverage.
+paints["p"] = dict(Format=F.PaintColrLayers, Layers=[
+    glyph(solid(half_red)), glyph(dict(Format=F.PaintSolid, PaletteIndex=0xFFFF, Alpha=0.5), "triangle")])
 shapes = {
     "rect": polygon((100, 200), (100, 600), (400, 600), (400, 200)),
     "mark": polygon((450, 200), (450, 600), (550, 600), (550, 200)),
     "triangle": polygon((100, 200), (100, 600), (405, 205)),
 }
 chars = sorted(set(paints) | {"A", "G", "Y", "Z", "a"})
-order = [".notdef", *(c for c in chars if c not in "mno"), *shapes, *"mno"]
+order = [".notdef", *(c for c in chars if c not in "mnop"), *shapes, *"mnop"]
 font = FontBuilder(1000, isTTF=True)
 font.setupGlyphOrder(order)
 font.setupCharacterMap({ord(c): c for c in chars})
