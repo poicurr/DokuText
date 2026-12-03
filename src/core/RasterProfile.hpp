@@ -24,7 +24,8 @@ struct Metric {
   X(GlyphLookup) X(GlyphHit) X(GlyphMiss) X(SingleGlyph) \
   X(Ordinary) X(ColrV0) X(ColrV1) X(EmbeddedBitmap) \
   X(ColorSlotLoad) X(OutlineLoad) X(OutlineRender) X(BitmapExpand) X(V0Layer) X(V0Blit) \
-  X(ClusterInit) X(ClusterBlit) X(RasterLine) X(RasterText) \
+  X(ClusterInit) X(ClusterBlit) X(ClusterCopy) X(ClusterNormalize) \
+  X(RasterLine) X(RasterText) \
   X(RasterFlatten) X(LayoutLine) X(LayoutText) X(DrawLine) X(DrawText) \
   X(Ensure) X(EnsureHit) X(EnsureMiss) X(Pack) X(PageInit) X(PageUpdateCopy) X(AtlasCopy) X(CacheImageCopy) \
   X(Submission) X(Snapshot) X(UploadPlan) \

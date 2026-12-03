@@ -8,10 +8,10 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib.tables.otTables import PaintFormat
 
 font = FontBuilder(1000, isTTF=True)
-order = [".notdef", "base", "keycap", "blank", "unbounded"]
+order = [".notdef", "base", "keycap", "blank", "unbounded", "shifted"]
 font.setupGlyphOrder(order)
 font.setupCharacterMap({ord("A"): "base", 0x20E3: "keycap",
-                        ord(" "): "blank", ord("!"): "unbounded"})
+                        ord(" "): "blank", ord("!"): "unbounded", ord("P"): "shifted"})
 outlines = {}
 for name in order:
     pen = TTGlyphPen(None)
@@ -21,6 +21,12 @@ for name in order:
         pen.lineTo((0, size))
         pen.lineTo((size, size))
         pen.lineTo((size, 0))
+        pen.closePath()
+    if name == "shifted":
+        # Slanted edge leaves both partial coverage and transparent pixels.
+        pen.moveTo((0, 0))
+        pen.lineTo((0, 355))
+        pen.lineTo((347, 0))
         pen.closePath()
     outlines[name] = pen.glyph()
 font.setupGlyf(outlines)
@@ -34,6 +40,7 @@ font.setupPost()
 font.setupMaxp()
 addOpenTypeFeaturesFromString(font.font, """
 markClass keycap <anchor 0 0> @mark;
+feature kern { pos shifted <-150 120 90 0>; } kern;
 feature mark { pos base base <anchor 350 500> mark @mark; } mark;
 """)
 # Shaping succeeds, but the unbounded root has neither an outline nor a ClipBox.

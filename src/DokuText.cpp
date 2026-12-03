@@ -686,14 +686,29 @@ renderGlyphCluster(FontContext &font, const TextCluster &cluster,
   if (!hasBounds) {
     RASTER_SCOPE(ClusterInit, 1, 1, 4);
     clusterSurface.m_image.resize(1, 1);
-    clusterSurface.m_image.clear(0U, 0U, 0U, 0U);
+    return result;
+  }
+
+  if (shapedGlyphs.size() == 1) {
+    const Bitmap &source = positionedGlyphs.front().m_surface->m_image;
+    {
+      RASTER_SCOPE(ClusterCopy, source.width(), source.height(), 4);
+      clusterSurface.m_image = source;
+    }
+    // Blitting onto transparent black preserves every nonzero-alpha pixel.
+    // Keep the cache intact and canonicalize transparent pixels in the copy.
+    RASTER_SCOPE(ClusterNormalize, source.width(), source.height());
+    auto &rgba = clusterSurface.m_image.rgba();
+    for (std::size_t i = 0; i < rgba.size(); i += 4) {
+      if (rgba[i + 3] == 0)
+        rgba[i] = rgba[i + 1] = rgba[i + 2] = 0;
+    }
     return result;
   }
 
   {
     RASTER_SCOPE(ClusterInit, maxX - minX, maxY - minY, 4);
     clusterSurface.m_image.resize(maxX - minX, maxY - minY);
-    clusterSurface.m_image.clear(0U, 0U, 0U, 0U);
   }
   for (const PositionedGlyph &glyph : positionedGlyphs) {
     if (glyph.m_surface->m_image.width() <= 0 ||

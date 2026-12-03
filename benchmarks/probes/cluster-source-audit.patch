@@ -1,0 +1,34 @@
+--- a/src/core/RasterProfile.hpp
++++ b/src/core/RasterProfile.hpp
+@@ -24,6 +24,7 @@
+   X(GlyphLookup) X(GlyphHit) X(GlyphMiss) X(SingleGlyph) \
+   X(Ordinary) X(ColrV0) X(ColrV1) X(EmbeddedBitmap) \
+   X(ColorSlotLoad) X(OutlineLoad) X(OutlineRender) X(BitmapExpand) X(V0Layer) X(V0Blit) \
++  X(SingleSource) X(EmptySource) X(ZeroAlpha) X(HiddenRgb) \
+   X(ClusterInit) X(ClusterBlit) X(RasterLine) X(RasterText) \
+   X(RasterFlatten) X(LayoutLine) X(LayoutText) X(DrawLine) X(DrawText) \
+   X(Ensure) X(EnsureHit) X(EnsureMiss) X(Pack) X(PageInit) X(PageUpdateCopy) X(AtlasCopy) X(CacheImageCopy) \
+--- a/src/DokuText.cpp
++++ b/src/DokuText.cpp
+@@ -676,6 +676,21 @@
+     penX += glyph.m_xAdvance;
+     penY += glyph.m_yAdvance;
+     positionedGlyphs.push_back(std::move(positioned));
++  }
++  if (shapedGlyphs.size() == 1) {
++    const auto &rgba = positionedGlyphs.front().m_surface->m_image.rgba();
++    RASTER_RECORD(SingleSource, calls, 1);
++    RASTER_RECORD(SingleSource, bytes, rgba.size());
++    RASTER_RECORD(EmptySource, calls, rgba.empty());
++    std::size_t zero = 0, hidden = 0;
++    for (std::size_t i = 0; i < rgba.size(); i += 4) {
++      if (rgba[i + 3] == 0) {
++        ++zero;
++        hidden += (rgba[i] | rgba[i + 1] | rgba[i + 2]) != 0;
++      }
++    }
++    RASTER_RECORD(ZeroAlpha, pixels, zero);
++    RASTER_RECORD(HiddenRgb, pixels, hidden);
+   }
+   result.m_shapedGlyphs = shapedGlyphs;
+   GlyphSurface &clusterSurface = result.m_surface;

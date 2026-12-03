@@ -224,8 +224,9 @@ void checkPrepareWork(const Sample &s, const Input &input, PrepareState state,
               count(PlanReuse) == (planned ? input.unique() : 0) &&
               count(PendingReuse) ==
                   (hit ? 0 : input.clusters - input.unique()) &&
-              count(ClusterInit) == (hit || planned ? 0 : input.unique()) &&
-              count(ClusterBlit) == (hit || planned ? 0 : input.unique()),
+              count(ClusterInit) == 0 && count(ClusterBlit) == 0 &&
+              count(ClusterCopy) == (hit || planned ? 0 : input.unique()) &&
+              count(ClusterNormalize) == count(ClusterCopy),
           "unexpected atlas, planned image, or cluster composition work");
 #endif
 }
