@@ -1,8 +1,8 @@
 # 同心円・開始半径0のRadial求解再生
 
-**製品実装の候補へ進める。** 一般解の正の根と丸め順を保つ専用解を選ぶ。Noto 128pxの14,480入力の再生で、一般解は中央値195.6～197.9 µs、専用解は60.3～60.5 µsだった。基準先行・専用解先行とも短縮し、検査したparameterのビット列とRGBAは一致した。OFF API短縮量は `Unknown`。
+**製品には、一般解の正の根と丸め順を保つ専用解を採用した。** Noto 128pxの14,480入力の再生で、一般解は中央値195.6～197.9 µs、専用解は60.3～60.5 µsだった。基準先行・専用解先行とも短縮し、検査したparameterのビット列とRGBAは一致した。OFF API短縮量は `Unknown`。
 
-基準は子マスク再利用版 `88d6e94163c000214c4f395520f4c3647aaa46bb`。隔離worktreeに計測用パッチを適用した。親マスクmoveを含まない。製品への組み込みは次工程。[診断パッチ](radial/solve-replay.patch) · [求解比較・タイマー](radial/SolveReplay.hpp)
+再生時の基準は子マスク再利用版 `88d6e94163c000214c4f395520f4c3647aaa46bb`。隔離worktreeに計測用パッチを適用した。再生時点の基準の後に、親マスクmoveとRadial専用解を製品へ統合した。[診断パッチ](radial/solve-replay.patch) · [求解比較・タイマー](radial/SolveReplay.hpp)
 
 ## 採取と適用条件
 
@@ -47,6 +47,12 @@ Windows x64、Ryzen 5 3600、affinity mask 4、MSVC 19.52.37029.0 Release /O2、
 | 128 | 直接式 | BA | 197.1／198.7 | 59.7／60.0 |
 
 Aは一般解、Bは当該専用解。正の根の128px再生ではペア内短縮の中央値は135.1～137.6 µs。反復値・両端の分布と数値比較の内訳を保存した。この時間は逆変換・coverage・採色・描画を含む実APIの短縮見込みには使わない。[比較・再生JSONL](baselines/concentric-radial-replay-windows-x64.jsonl.gz)
+
+## 製品統合の回帰確認
+
+製品はFreeTypeから受けた固定小数点の中心座標で完全一致を判定する。異なる中心がfloatへの変換後に同じ値になる場合も一般解を選ぶ。paint単位で求解関数を選び、共通の画素ループで従来の座標変換と採色、coverage、合成を行う。診断成果物はベンチマーク配下に収録した。
+
+Windows ReleaseのプローブON／OFFで、`RadialParameter` と既存7件が各8件合格した。親マスクmoveまでを含む `ca93f78` との既存parityは35条件・105 API結果・364,934,692 Bで不一致0。さらに診断用フォントの `qrs`（移動・回転・非等方scale）で同じparityドライバの `--radial` のフォントと文字列を差し替え、一般解の `88d6e94` と比較した。追加12条件・36 API結果・101,159,756 Bで不一致0（連結SHA-256 `8e574223e0dd2879fd9cbb70b54426fea699ceab2a10d02f413ac88ca605b094`）。[公開APIの比較手順](parity/README.md)
 
 ## 再現
 

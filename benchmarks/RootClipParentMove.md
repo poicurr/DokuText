@@ -1,6 +1,6 @@
 # 最上位clipの親マスク保存をmoveに変更
 
-**コピー削減を確認。OFFのAPI改善量は `Unknown`。性能を根拠とする採用は保留。** Noto 128pxで1,000,848 Bの親coverageコピーを省いた。固定4ブロックのOFFでは同版変動と版間差が重なったため、この測定で評価を終了した。基準Aはroot clipの子再利用済み `88d6e94163c000214c4f395520f4c3647aaa46bb`。候補Bは `ca93f78f76ade8b27b41b183cd1e0f2d8ba8c348`。作業開始点は `9b7fde08c8a0df65cf297a8450eb2da2d3c93e14`。[製品・テスト差分](https://github.com/poicurr/DokuText/commit/ca93f78f76ade8b27b41b183cd1e0f2d8ba8c348)
+**親マスクmoveを製品へ採用。コピー削減を確認し、OFFのAPI改善量は `Unknown`。** Noto 128pxで1,000,848 Bの親coverageコピーを省いた。固定4ブロックのOFFでは同版変動と版間差が重なったため、この測定で評価を終了した。基準Aはroot clipの子再利用済み `88d6e94163c000214c4f395520f4c3647aaa46bb`。候補Bは `ca93f78f76ade8b27b41b183cd1e0f2d8ba8c348`。作業開始点は `9b7fde08c8a0df65cf297a8450eb2da2d3c93e14`。[製品・テスト差分](https://github.com/poicurr/DokuText/commit/ca93f78f76ade8b27b41b183cd1e0f2d8ba8c348)
 
 ## 製品差分と通常ONの仕事量
 

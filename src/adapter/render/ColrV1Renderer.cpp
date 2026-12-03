@@ -1,6 +1,7 @@
 #include "ColrV1Renderer.hpp"
 #include "GlyphMaskCopy.hpp"
 #include "OpaqueRadialEncoder.hpp"
+#include "RadialParameter.hpp"
 #include "core/RasterProfile.hpp"
 #include "core/ir/ColorMath.hpp"
 
@@ -24,8 +25,13 @@
 #include FT_OUTLINE_H
 
 namespace {
+using doku::text::detail::ConcentricRadialSolver;
 using doku::text::detail::MaskRect;
+using doku::text::detail::Vec2;
 using doku::text::detail::linearChannel;
+using doku::text::detail::solveRadialParameter;
+using doku::text::detail::subtract;
+using doku::text::detail::useConcentricRadialSolver;
 using doku::text::detail::srgbChannel;
 
 constexpr int kMaxRecursionDepth = 8;
@@ -52,11 +58,6 @@ struct AlphaMask {
   int height = 0;
   MaskRect bounds; // All coverage outside this rectangle is zero.
   std::vector<uint8_t> data;
-};
-
-struct Vec2 {
-  float x = 0.0F;
-  float y = 0.0F;
 };
 
 struct PremulRgba {
@@ -193,7 +194,6 @@ skewTransform(float xAngleRadians, float yAngleRadians, float cx, float cy) {
 
 [[nodiscard]] float lengthSquared(Vec2 value) { return dot(value, value); }
 
-[[nodiscard]] Vec2 subtract(Vec2 a, Vec2 b) { return {a.x - b.x, a.y - b.y}; }
 
 [[nodiscard]] float cross(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
 
@@ -603,42 +603,6 @@ sampleColorLine(float value, const std::vector<GradientStop> &stops,
   }
   storePremul(result.data(), {red, green, blue, std::lerp(a.a, b.a, factor)});
   return result;
-}
-
-[[nodiscard]] std::optional<float>
-solveRadialParameter(Vec2 point, Vec2 c0, Vec2 c1, float r0, float r1) {
-  const Vec2 g = subtract(c1, c0);
-  const Vec2 q = subtract(point, c0);
-  const double dr = static_cast<double>(r1) - r0;
-  const auto product = [](Vec2 x, Vec2 y) {
-    return static_cast<double>(x.x) * y.x + static_cast<double>(x.y) * y.y;
-  };
-  const double a = product(g, g) - dr * dr;
-  const double b = -2.0 * (product(q, g) + r0 * dr);
-  const double c = product(q, q) - static_cast<double>(r0) * r0;
-  const auto valid = [&](double t) -> std::optional<float> {
-    if (r0 + t * dr > 0.0) {
-      return static_cast<float>(t);
-    }
-    return std::nullopt;
-  };
-  if (a == 0.0) {
-    return b == 0.0 ? std::nullopt : valid(-c / b);
-  }
-  const double discriminant = b * b - 4.0 * a * c;
-  if (discriminant < 0.0) {
-    return std::nullopt;
-  }
-  const double root = -0.5 * (b + std::copysign(std::sqrt(discriminant), b));
-  if (root == 0.0) {
-    return valid(0.0);
-  }
-  const double first = root / a;
-  const double second = c / root;
-  if (auto t = valid(std::max(first, second))) {
-    return t;
-  }
-  return valid(std::min(first, second));
 }
 
 [[nodiscard]] float normalizeAngle(float angle) {
@@ -1178,24 +1142,33 @@ private:
     const float r0 = fixed16Dot16ToFloat(gradient.r0);
     const float r1 = fixed16Dot16ToFloat(gradient.r1);
     RASTER_SCOPE(RadialPixels, m_width, m_height);
-    for (int y = 0; y < m_height; ++y) {
-      for (int x = 0; x < m_width; ++x) {
-        const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
-        const float coverage =
-            static_cast<float>(m_clipMask.data[idx]) / 255.0F;
-        if (coverage <= 0.0F) {
-          continue;
+    const auto draw = [&](const auto &solve) {
+      for (int y = 0; y < m_height; ++y) {
+        for (int x = 0; x < m_width; ++x) {
+          const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
+          const float coverage =
+              static_cast<float>(m_clipMask.data[idx]) / 255.0F;
+          if (coverage <= 0.0F) {
+            continue;
+          }
+          const Vec2 devicePoint = pixelToDevice(x, y, m_bounds);
+          const Vec2 localPoint = apply(inverse, devicePoint);
+          const auto position = solve(localPoint);
+          if (!position) {
+            continue;
+          }
+          const auto color =
+              sampleColorLine<true>(*position, stops, gradient.colorline.extend);
+          accumulateColor(idx, coverage, color);
         }
-        const Vec2 devicePoint = pixelToDevice(x, y, m_bounds);
-        const Vec2 localPoint = apply(inverse, devicePoint);
-        const auto position = solveRadialParameter(localPoint, c0, c1, r0, r1);
-        if (!position) {
-          continue;
-        }
-        const auto color =
-            sampleColorLine<true>(*position, stops, gradient.colorline.extend);
-        accumulateColor(idx, coverage, color);
       }
+    };
+    if (useConcentricRadialSolver(gradient)) {
+      draw(ConcentricRadialSolver(c0, r1));
+    } else {
+      draw([&](Vec2 point) {
+        return solveRadialParameter(point, c0, c1, r0, r1);
+      });
     }
   }
 
