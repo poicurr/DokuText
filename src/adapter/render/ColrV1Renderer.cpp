@@ -864,7 +864,6 @@ public:
     {
       RASTER_SCOPE(RootImage, m_width, m_height, 4);
       m_target.resize(m_width, m_height);
-      m_target.clear(0U, 0U, 0U, 0U);
     }
     m_clipMask = RASTER_TIME(RootMask, makeFullMask(m_width, m_height, 255U));
     RASTER_RECORD(RootMask, bytes, m_clipMask.data.size());
@@ -1254,7 +1253,6 @@ private:
     {
       RASTER_SCOPE(CompositeInit, m_width, m_height, 4);
       result.resize(m_width, m_height);
-      result.clear(0U, 0U, 0U, 0U);
     }
     const auto &src = source.rgba();
     const auto &back = backdrop.rgba();
@@ -1457,7 +1455,6 @@ private:
     {
       RASTER_SCOPE(GroupInit, m_width, m_height, 4);
       bitmap.resize(m_width, m_height);
-      bitmap.clear(0U, 0U, 0U, 0U);
     }
     m_currentTargetPtr = &bitmap;
     log("push group");
