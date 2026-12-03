@@ -120,6 +120,9 @@ using GlyphKey = std::tuple<std::string, unsigned, unsigned>;
 using SlowGlyphs = std::map<GlyphKey, std::vector<Count>>;
 
 bool g_emitSamples = false;
+#ifdef DOKU_TEXT_RASTER_PROBES
+bool g_emitStageSamples = false;
+#endif
 
 struct Results {
   const Input &input;
@@ -176,7 +179,14 @@ struct Results {
         comma = true;
         std::cout << std::quoted(profile::names[i]) << ":[" << m.calls << ','
                   << quantile(totals, 50) << ',' << m.pixels << ',' << m.bytes
-                  << ',' << m.maxWidth << ',' << m.maxHeight << ']';
+                  << ',' << m.maxWidth << ',' << m.maxHeight;
+        if (g_emitStageSamples) {
+          std::cout << ",[";
+          for (std::size_t j = 0; j < totals.size(); ++j)
+            std::cout << (j ? "," : "") << totals[j];
+          std::cout << ']';
+        }
+        std::cout << ']';
       }
       std::cout << '}';
       if (api == "DokuText::rasterizeLine") {
@@ -446,7 +456,7 @@ void gradientControls(const std::string &font, int repeats, SlowGlyphs &slow) {
 int main(int argc, char **argv) try {
   if (argc != 4 && argc != 5)
     throw std::runtime_error("Usage from repository root: DokuTextRasterBench "
-                             "repetitions source-commit cpu-model [--samples|--samples-32|--first-radial-32|--first-radial-128]");
+                             "repetitions source-commit cpu-model [--samples|--stage-samples|--samples-32|--first-radial-32|--first-radial-128]");
   const int repeats = std::stoi(argv[1]);
   require(repeats >= 3 && repeats % 2 == 1, "use an odd sample count >= 3");
   FT_Library library{};
@@ -517,7 +527,12 @@ int main(int argc, char **argv) try {
       }
       return 0;
     }
+#ifdef DOKU_TEXT_RASTER_PROBES
+    g_emitStageSamples = mode == "--stage-samples";
+    require(g_emitStageSamples || mode == "--samples", "unknown benchmark mode");
+#else
     require(mode == "--samples", "unknown benchmark mode");
+#endif
     g_emitSamples = true;
   }
   SlowGlyphs slow;
