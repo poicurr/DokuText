@@ -1,4 +1,5 @@
 #include "ColrV0Renderer.hpp"
+#include "core/RasterProfile.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,7 @@ colorFromPalette(const ColorPalette &palette, unsigned int colorIndex) {
     return layer;
   }
 
+  RASTER_SCOPE(V0Layer, width, height, 4);
   layer.resize(width, height);
   auto &dst = layer.rgba();
 
@@ -91,7 +93,9 @@ GlyphSurface renderColrV0Glyph(FT_Face face, hb_face_t *hbFace,
     throw std::runtime_error("指定グリフにCOLRv0レイヤーがありません");
   }
 
-  if (FT_Load_Glyph(face, glyphId, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP) != 0) {
+  if (RASTER_TIME(OutlineLoad,
+                  FT_Load_Glyph(face, glyphId,
+                                FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP)) != 0) {
     throw std::runtime_error("グリフメトリクスの取得に失敗しました");
   }
 
@@ -113,11 +117,13 @@ GlyphSurface renderColrV0Glyph(FT_Face face, hb_face_t *hbFace,
   int maxY = 0;
 
   for (const auto &layer : layers) {
-    if (FT_Load_Glyph(face, layer.glyph, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP) !=
-        0) {
+    if (RASTER_TIME(OutlineLoad,
+                    FT_Load_Glyph(face, layer.glyph,
+                                  FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP)) != 0) {
       continue;
     }
-    if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL) != 0) {
+    if (RASTER_TIME(OutlineRender,
+                    FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL)) != 0) {
       continue;
     }
     const FT_GlyphSlot slot = face->glyph;
@@ -171,6 +177,7 @@ GlyphSurface renderColrV0Glyph(FT_Face face, hb_face_t *hbFace,
   for (const auto &layer : renderLayers) {
     const int offsetX = layer.m_left - minX;
     const int offsetY = maxY - layer.m_top;
+    RASTER_SCOPE(V0Blit, layer.m_bitmap.width(), layer.m_bitmap.height());
     target.blit(layer.m_bitmap, offsetX, offsetY);
   }
 

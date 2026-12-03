@@ -1,4 +1,5 @@
 #include "core/GlyphRender.hpp"
+#include "core/RasterProfile.hpp"
 
 #include "adapter/render/ColrV0Renderer.hpp"
 #include <DokuText/DokuText.hpp>
@@ -419,10 +420,15 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster) {
 
 [[nodiscard]] GlyphSurface renderMonochromeGlyph(FT_Face face,
                                                  hb_codepoint_t glyphId) {
-  if (FT_Load_Glyph(face, glyphId, FT_LOAD_DEFAULT) != 0) {
+  if (RASTER_TIME(OutlineLoad, FT_Load_Glyph(face, glyphId, FT_LOAD_DEFAULT)) !=
+      0) {
     throw std::runtime_error("FT_Load_Glyph failed");
   }
-  if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL) != 0) {
+  RASTER_RECORD(EmbeddedBitmap, calls,
+                face->glyph->format == FT_GLYPH_FORMAT_BITMAP);
+  RASTER_RECORD(Ordinary, calls, face->glyph->format != FT_GLYPH_FORMAT_BITMAP);
+  if (RASTER_TIME(OutlineRender,
+                  FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL)) != 0) {
     throw std::runtime_error("FT_Render_Glyph failed");
   }
 
@@ -430,6 +436,7 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster) {
   GlyphSurface surface;
   const int width = static_cast<int>(slot->bitmap.width);
   const int height = static_cast<int>(slot->bitmap.rows);
+  RASTER_SCOPE(BitmapExpand, width, height, 4);
   surface.m_image.resize(width, height);
   surface.m_image.clear(0, 0, 0, 0);
   surface.m_bearingX = slot->bitmap_left;
@@ -460,6 +467,7 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster) {
   GlyphSurface surface;
   const int width = static_cast<int>(slot->bitmap.width);
   const int height = static_cast<int>(slot->bitmap.rows);
+  RASTER_SCOPE(BitmapExpand, width, height, 4);
   surface.m_image.resize(width, height);
   surface.m_image.clear(0U, 0U, 0U, 0U);
   surface.m_bearingX = slot->bitmap_left;
@@ -520,20 +528,25 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster) {
 
 [[nodiscard]] GlyphSurface renderEmbeddedGlyph(FT_Face face,
                                                hb_codepoint_t glyphId) {
-  if (FT_Load_Glyph(face, glyphId, FT_LOAD_COLOR | FT_LOAD_DEFAULT) != 0) {
+  if (RASTER_TIME(
+          ColorSlotLoad,
+          FT_Load_Glyph(face, glyphId, FT_LOAD_COLOR | FT_LOAD_DEFAULT)) != 0) {
     throw std::runtime_error("FT_Load_Glyph(FT_LOAD_COLOR) failed");
   }
   const FT_GlyphSlot slot = face->glyph;
   if (slot->format == FT_GLYPH_FORMAT_BITMAP) {
+    RASTER_RECORD(EmbeddedBitmap, calls, 1);
     return renderBitmapSlot(slot);
   }
   if (slot->format == FT_GLYPH_FORMAT_SVG) {
     throw std::runtime_error(
         "SVG glyphs are not supported. An SVG renderer is required.");
   }
-  if (FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL) != 0) {
+  if (RASTER_TIME(OutlineRender,
+                  FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL)) != 0) {
     throw std::runtime_error("FT_Render_Glyph failed");
   }
+  RASTER_RECORD(Ordinary, calls, 1);
   return renderBitmapSlot(slot);
 }
 
@@ -542,6 +555,7 @@ renderSingleGlyph(FontContext &font, hb_codepoint_t glyphId,
                   unsigned int paletteIndex, const ColrV1RenderOptions &options,
                   ColrV1RenderStats *stats,
                   const std::optional<ForegroundColor> &foreground) {
+  RASTER_SCOPE(SingleGlyph, 0, 0, 0, glyphId);
   FT_Face face = font.m_face.get();
   hb_face_t *hbFace = font.m_hbFace.get();
   if (stats != nullptr) {
@@ -556,8 +570,10 @@ renderSingleGlyph(FontContext &font, hb_codepoint_t glyphId,
       palette.m_foregroundColor = *foreground;
     }
     if (hasV1) {
+      RASTER_RECORD(ColrV1, calls, 1);
       return renderColrV1Glyph(face, glyphId, palette, options, stats);
     }
+    RASTER_RECORD(ColrV0, calls, 1);
     return renderColrV0Glyph(face, hbFace, glyphId, palette);
   }
   if (FT_HAS_COLOR(face)) {
@@ -604,8 +620,9 @@ renderGlyphCluster(FontContext &font, const TextCluster &cluster,
   for (const ShapedGlyph &glyph : shapedGlyphs) {
     const GlyphCacheKey cacheKey{&font, glyph.m_glyphId, paletteIndex,
                                  foreground};
-    auto cacheIt = glyphCache.find(cacheKey);
+    auto cacheIt = RASTER_TIME(GlyphLookup, glyphCache.find(cacheKey));
     if (cacheIt == glyphCache.end()) {
+      RASTER_RECORD(GlyphMiss, calls, 1);
       ++cacheStats.m_glyphMisses;
       CachedGlyphRender cachedGlyph;
       ColrV1RenderStats glyphStats;
@@ -621,6 +638,7 @@ renderGlyphCluster(FontContext &font, const TextCluster &cluster,
       cachedGlyph.m_colrV1Stats = glyphStats;
       cacheIt = glyphCache.emplace(cacheKey, std::move(cachedGlyph)).first;
     } else {
+      RASTER_RECORD(GlyphHit, calls, 1);
       ++cacheStats.m_glyphHits;
     }
     if (cacheIt->second.m_colrV1Stats.m_totalPaints > 0) {
@@ -666,13 +684,17 @@ renderGlyphCluster(FontContext &font, const TextCluster &cluster,
   clusterSurface.m_bearingY = hasBounds ? maxY : 0;
 
   if (!hasBounds) {
+    RASTER_SCOPE(ClusterInit, 1, 1, 4);
     clusterSurface.m_image.resize(1, 1);
     clusterSurface.m_image.clear(0U, 0U, 0U, 0U);
     return result;
   }
 
-  clusterSurface.m_image.resize(maxX - minX, maxY - minY);
-  clusterSurface.m_image.clear(0U, 0U, 0U, 0U);
+  {
+    RASTER_SCOPE(ClusterInit, maxX - minX, maxY - minY, 4);
+    clusterSurface.m_image.resize(maxX - minX, maxY - minY);
+    clusterSurface.m_image.clear(0U, 0U, 0U, 0U);
+  }
   for (const PositionedGlyph &glyph : positionedGlyphs) {
     if (glyph.m_surface->m_image.width() <= 0 ||
         glyph.m_surface->m_image.height() <= 0) {
@@ -680,6 +702,8 @@ renderGlyphCluster(FontContext &font, const TextCluster &cluster,
     }
     const int offsetX = glyph.m_left - minX;
     const int offsetY = maxY - glyph.m_top;
+    RASTER_SCOPE(ClusterBlit, glyph.m_surface->m_image.width(),
+                 glyph.m_surface->m_image.height());
     clusterSurface.m_image.blit(glyph.m_surface->m_image, offsetX, offsetY);
   }
 
@@ -957,6 +981,7 @@ void setImageMetrics(GlyphBitmap &glyph, const GlyphImageMetrics &metrics) {
 
 void copyGlyphToAtlas(BitmapImage &dst, const BitmapImage &src, int offsetX,
                       int offsetY, MaterialKind material) {
+  RASTER_SCOPE(AtlasCopy, src.width, src.height, 4);
   for (int y = 0; y < src.height; ++y) {
     const int dstY = offsetY + y;
     if (dstY < 0 || dstY >= dst.height) {
@@ -1397,6 +1422,7 @@ public:
     auto &sizes = fontSizes(path);
     auto it = sizes.find(pixelSize);
     if (it == sizes.end()) {
+      RASTER_SCOPE(FaceInit);
       it = sizes
                .emplace(pixelSize,
                         makeFontContext(m_library.get(), path, pixelSize))
@@ -1455,6 +1481,7 @@ public:
   TextShapeResult
   shapeLine(const TextLayoutContext &layoutContext, std::string_view text,
             std::vector<std::size_t> *sourceClusterIndices = nullptr) const {
+    RASTER_SCOPE(ShapeLine);
     if (text.empty()) {
       throw std::invalid_argument("text is empty");
     }
@@ -1491,6 +1518,7 @@ public:
       }
       result.clusters.push_back(std::move(shapedCluster));
     }
+    RASTER_RECORD(Clusters, calls, result.clusters.size());
     result.summary = summarizeShape(result);
     result.diagnosticsSummary =
         buildDiagnosticsSummary(result.diagnostics, result.summary);
@@ -1499,6 +1527,7 @@ public:
 
   MultiLineShapeResult shapeText(const TextLayoutContext &layoutContext,
                                  std::string_view text) const {
+    RASTER_SCOPE(ShapeText);
     MultiLineShapeResult result;
     const std::vector<std::string_view> inputLines = splitLines(text);
     result.lineSummaries.reserve(inputLines.size());
@@ -1593,6 +1622,7 @@ public:
   TextRasterResult rasterizeLine(const TextLayoutContext &context,
                                  const TextShapeResult &shape,
                                  FetchImage &fetchImage) const {
+    RASTER_SCOPE(RasterLine);
     TextRasterResult result;
     result.text = shape.text;
     result.diagnostics = shape.diagnostics;
@@ -1691,6 +1721,7 @@ public:
                                       const MultiLineShapeResult &shape,
                                       FetchImage &fetchImage,
                                       bool flattenGlyphs) const {
+    RASTER_SCOPE(RasterText);
     MultiLineRasterResult result;
     result.lineTexts = shape.lineTexts;
     result.lineSummaries = shape.lineSummaries;
@@ -1743,7 +1774,10 @@ public:
       result.lineAdvance = std::max(result.lineAdvance, lineHeight);
 
       if (flattenGlyphs) {
+        RASTER_SCOPE(RasterFlatten);
         for (const RasterizedGlyph &lineGlyph : lineRaster.glyphs) {
+          RASTER_RECORD(RasterFlatten, bytes,
+                        lineGlyph.glyph.image.rgba.size());
           RasterizedGlyph glyph = lineGlyph;
           glyph.lineIndex = lineIndex;
           glyph.penY += currentOriginY;
@@ -1760,6 +1794,7 @@ public:
   }
 
   TextLineLayout layoutLine(const TextRasterResult &raster) const {
+    RASTER_SCOPE(LayoutLine);
     TextLineLayout result;
     result.text = raster.text;
     result.clusters = raster.clusters;
@@ -1775,6 +1810,7 @@ public:
       glyph.lineIndex = rasterGlyph.lineIndex;
       glyph.clusterIndex = rasterGlyph.clusterIndex;
       glyph.glyphIndexInCluster = rasterGlyph.glyphIndexInCluster;
+      RASTER_RECORD(LayoutLine, bytes, rasterGlyph.glyph.image.rgba.size());
       glyph.glyph = rasterGlyph.glyph;
       glyph.originX = rasterGlyph.penX + glyph.glyph.bearingX;
       glyph.originY = raster.metrics.baseline - glyph.glyph.bearingY;
@@ -1818,6 +1854,7 @@ public:
                              FetchImage &fetchImage) const {
     const MultiLineRasterResult raster =
         rasterizeText(layoutContext, shape, fetchImage, false);
+    RASTER_SCOPE(LayoutText);
     MultiLineLayout result;
     result.lineTexts = raster.lineTexts;
     result.lineOriginsY = raster.lineOriginsY;
@@ -1838,6 +1875,7 @@ public:
           computeHorizontalAlignOffset(layoutContext, lineLayout.metrics);
       for (PositionedGlyph &lineGlyph : lineLayout.glyphs) {
         lineGlyph.originX += alignOffset;
+        RASTER_RECORD(LayoutText, bytes, lineGlyph.glyph.image.rgba.size());
         PositionedGlyph glyph = lineGlyph;
         glyph.lineIndex = lineIndex;
         glyph.originY += result.lineOriginsY[lineIndex];
@@ -2190,6 +2228,7 @@ public:
   GlyphAtlasCacheUpdate ensureGlyphs(const std::vector<PositionedGlyph> &glyphs,
                                      const LineSummary &summary,
                                      PendingGlyphImages *images = nullptr) {
+    RASTER_SCOPE(Ensure);
     GlyphAtlasCacheUpdate update;
     update.summary = summary;
     ensureGlyphsInternal(glyphs, update, images);
@@ -2362,8 +2401,10 @@ private:
     for (std::size_t glyphIndex = 0; glyphIndex < glyphs.size(); ++glyphIndex) {
       const PositionedGlyph &glyph = glyphs[glyphIndex];
       if (m_entriesByHandle.contains(glyph.handle.value)) {
+        RASTER_RECORD(EnsureHit, calls, 1);
         continue;
       }
+      RASTER_RECORD(EnsureMiss, calls, 1);
       PendingGlyphImage *pending = nullptr;
       if (images != nullptr) {
         const auto it = images->find(glyph.handle.value);
@@ -2397,6 +2438,7 @@ private:
         ++m_atlasTextureRevision;
         recordRevision = false;
       }
+      RASTER_RECORD(CacheImageCopy, bytes, glyph.glyph.image.rgba.size());
       CachedGlyph source;
       if (pending != nullptr) {
         source = {glyph, pending->metrics};
@@ -2421,6 +2463,7 @@ private:
   void packGlyph(const PositionedGlyph &glyph, const BitmapImage &image,
                  std::size_t glyphIndex, GlyphAtlasCacheUpdate &update,
                  bool includePagePixels) {
+    RASTER_SCOPE(Pack);
     PackingState &state = m_packingStates[glyph.materialKind];
 
     if (state.currentPage == -1) {
@@ -2469,11 +2512,15 @@ private:
         GlyphAtlasPageHandle{static_cast<std::uint32_t>(m_pages.size() + 1U)};
     page.image.width = m_context.pageWidth;
     page.image.height = m_context.pageHeight;
-    page.image.rgba.assign(static_cast<std::size_t>(m_context.pageWidth) *
-                               static_cast<std::size_t>(m_context.pageHeight) *
-                               4U,
-                           0U);
+    {
+      RASTER_SCOPE(PageInit, m_context.pageWidth, m_context.pageHeight, 4);
+      page.image.rgba.assign(
+          static_cast<std::size_t>(m_context.pageWidth) *
+              static_cast<std::size_t>(m_context.pageHeight) * 4U,
+          0U);
+    }
     if (includePagePixels) {
+      RASTER_SCOPE(PageUpdateCopy, page.image.width, page.image.height, 4);
       update.newPages.push_back(page);
     } else {
       update.newPages.push_back(
@@ -2724,6 +2771,7 @@ template <typename FindEntry>
 TextDrawRun buildAtlasDrawRun(const TextLineLayout &layout, FindEntry findEntry,
                               std::size_t pageCount, const char *missingMessage,
                               int originY = 0) {
+  RASTER_SCOPE(DrawLine);
   TextDrawRun result;
   result.metrics = layout.metrics;
   result.summary = layout.summary;
@@ -2733,6 +2781,7 @@ TextDrawRun buildAtlasDrawRun(const TextLineLayout &layout, FindEntry findEntry,
   result.glyphs = layout.glyphs;
 
   for (PositionedGlyph &glyph : result.glyphs) {
+    RASTER_RECORD(DrawLine, bytes, glyph.glyph.image.rgba.size());
     glyph.originY += originY;
     const GlyphAtlasEntry *entry = findEntry(glyph.handle);
     if (entry != nullptr) {
@@ -2755,6 +2804,7 @@ template <typename FindEntry>
 MultiLineDrawRun buildAtlasDrawText(const MultiLineLayout &layout,
                                     FindEntry findEntry, std::size_t pageCount,
                                     const char *missingMessage) {
+  RASTER_SCOPE(DrawText);
   MultiLineDrawRun result;
   result.lineTexts = layout.lineTexts;
   result.lineOriginsY = layout.lineOriginsY;
@@ -2784,6 +2834,7 @@ MultiLineDrawRun buildAtlasDrawText(const MultiLineLayout &layout,
   }
   result.glyphs = layout.glyphs;
   for (PositionedGlyph &glyph : result.glyphs) {
+    RASTER_RECORD(DrawText, bytes, glyph.glyph.image.rgba.size());
     if (const GlyphAtlasEntry *entry = findEntry(glyph.handle)) {
       applyAtlasEntry(glyph, *entry);
     }
@@ -2842,8 +2893,14 @@ DokuText::buildDrawText(const MultiLineLayout &layout,
       [&](GlyphHandle handle) { return atlasCache.m_impl->findEntry(handle); },
       atlasCache.pages().size(), CACHE_GLYPH_MISSING);
 
+  RASTER_SCOPE(Snapshot);
   AtlasBuildResult atlasSnapshot;
   atlasSnapshot.pages = atlasCache.pages();
+  RASTER_RECORD(Snapshot, bytes,
+                atlasSnapshot.pages.empty()
+                    ? 0
+                    : atlasSnapshot.pages.size() *
+                          atlasSnapshot.pages.front().image.rgba.size());
   atlasSnapshot.entries = atlasCache.entries();
   atlasSnapshot.summary.atlasPageCount = atlasSnapshot.pages.size();
   result.atlases.push_back(std::move(atlasSnapshot));
@@ -3018,6 +3075,7 @@ buildSubmissionFromGlyphs(const std::vector<PositionedGlyph> &glyphs,
                           const Rect &fallbackBoundingBox,
                           const TextCompatibilityReport &compatibility) {
   TextDrawSubmission submission;
+  RASTER_SCOPE(Submission);
   submission.metrics = metrics;
   submission.lineAdvance = lineAdvance;
   submission.diagnostics = diagnostics;
@@ -3860,11 +3918,14 @@ public:
       if (cluster.glyphs.empty()) {
         return false;
       }
-      if (const GlyphImageMetrics *metrics = atlas.findImage(glyph.handle)) {
+      if (const GlyphImageMetrics *metrics =
+              RASTER_TIME(AtlasLookup, atlas.findImage(glyph.handle))) {
+        RASTER_RECORD(AtlasHit, calls, 1);
         setImageMetrics(glyph.glyph, *metrics);
         glyph.isColorGlyph = glyph.isColorGlyph || metrics->usesColor;
         return true;
       }
+      RASTER_RECORD(AtlasMiss, calls, 1);
       if (pendingImages == nullptr) {
         // Keep the cluster's advances and caret positions for atlas misses.
         return true;
@@ -3872,6 +3933,7 @@ public:
 
       auto [it, inserted] = pendingImages->try_emplace(glyph.handle.value);
       PendingGlyphImage &pending = it->second;
+      RASTER_RECORD(PendingReuse, calls, !inserted);
       if (inserted) {
         pending.bitmap = m_renderer.m_impl->renderCluster(
             context, cluster, session, glyph.clusterIndex, diagnostics);
@@ -3919,6 +3981,7 @@ public:
 
   void recordAtlasUpdate(TextAtlas &atlas, const GlyphAtlasCacheUpdate &update,
                          std::vector<AtlasPageUploadPlan> &plans) const {
+    RASTER_SCOPE(UploadPlan);
     plans = buildUploadPlanFromCache(atlas.cache(), update, false);
     atlas.m_impl->m_lastUpdate = update;
     atlas.m_impl->m_lastUploadPlan = plans;
@@ -4109,7 +4172,7 @@ TextAtlasAppendPlan TextSystem::buildTextAtlasAppendPlan(
         continue;
       }
       const GlyphHandle handle = clusterGlyphHandle(cluster, context);
-      if (atlas.containsGlyph(handle) ||
+      if (RASTER_TIME(PlanLookup, atlas.containsGlyph(handle)) ||
           !uniqueHandles.insert(handle.value).second) {
         continue;
       }

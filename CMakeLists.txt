@@ -111,6 +111,21 @@ if (DOKU_TEXT_BUILD_CLI)
   target_compile_definitions(DokuTextCli PRIVATE DOKU_TEXT_ENABLE_PNG_IO=$<BOOL:${DOKU_TEXT_ENABLE_PNG_IO}>)
 endif()
 
+option(DOKU_TEXT_BUILD_RASTER_BENCH "Build the private raster measurement executable" OFF)
+if (DOKU_TEXT_BUILD_RASTER_BENCH)
+  option(DOKU_TEXT_RASTER_PROBES "Collect internal raster timings in this benchmark build" ON)
+  add_executable(DokuTextRasterBench benchmarks/RasterBench.cpp)
+  target_include_directories(DokuTextRasterBench PRIVATE src)
+  target_link_libraries(DokuTextRasterBench PRIVATE DokuText::DokuText)
+  if (DOKU_TEXT_RASTER_PROBES)
+    target_compile_definitions(DokuText PRIVATE DOKU_TEXT_RASTER_PROBES)
+    target_compile_definitions(DokuTextRasterBench PRIVATE DOKU_TEXT_RASTER_PROBES)
+  endif()
+  target_compile_definitions(DokuTextRasterBench PRIVATE
+    DOKU_BENCH_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
+    DOKU_BENCH_CONFIG="$<CONFIG>")
+endif()
+
 if (DOKU_TEXT_BUILD_EXAMPLES)
   add_subdirectory(examples)
 endif()

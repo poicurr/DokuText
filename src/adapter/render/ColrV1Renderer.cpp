@@ -1,4 +1,5 @@
 #include "ColrV1Renderer.hpp"
+#include "core/RasterProfile.hpp"
 #include "core/ir/ColorMath.hpp"
 
 #include <algorithm>
@@ -828,8 +829,10 @@ public:
                       int advance) {
     FT_ClipBox clip{};
     const bool hasClip = FT_Get_Color_Glyph_ClipBox(m_face, glyphId, &clip);
-    const auto bounds = hasClip ? PaintBounds{clipBounds(clip)}
-                                : graphBounds(opaque, identityTransform());
+    const auto bounds =
+        hasClip ? PaintBounds{clipBounds(clip)}
+                : RASTER_TIME(GraphBounds,
+                              graphBounds(opaque, identityTransform()));
     if (!bounds) {
       throw std::runtime_error("Unbounded COLRv1 paint graph");
     }
@@ -844,9 +847,13 @@ public:
     m_width = static_cast<int>(width);
     m_height = static_cast<int>(height);
 
-    m_target.resize(m_width, m_height);
-    m_target.clear(0U, 0U, 0U, 0U);
-    m_clipMask = makeFullMask(m_width, m_height, 255U);
+    {
+      RASTER_SCOPE(RootImage, m_width, m_height, 4);
+      m_target.resize(m_width, m_height);
+      m_target.clear(0U, 0U, 0U, 0U);
+    }
+    m_clipMask = RASTER_TIME(RootMask, makeFullMask(m_width, m_height, 255U));
+    RASTER_RECORD(RootMask, bytes, m_clipMask.data.size());
     m_transformStack.push_back(identityTransform());
     m_currentTargetPtr = &m_target;
 
@@ -868,6 +875,7 @@ public:
 
 private:
   void paint(const FT_OpaquePaint &opaque) {
+    RASTER_RECORD(Paint, calls, 1);
     PaintPathScope path(m_paintPath, opaque);
     FT_COLR_Paint paint{};
     if (!FT_Get_Paint(m_face, opaque, &paint)) {
@@ -953,6 +961,7 @@ private:
     if (clipped) {
       Bitmap group = evaluateToBitmap(root);
       applyClipBox(group, clip);
+      RASTER_SCOPE(GroupBlit, group.width(), group.height());
       currentTarget().blit(group, 0, 0);
     } else {
       paint(root);
@@ -1028,8 +1037,10 @@ private:
       case FT_COLR_PAINTFORMAT_GLYPH: {
         FaceTransformGuard guard(m_face, toFTMatrix(transform),
                                  toFTVector(transform));
-        if (FT_Load_Glyph(m_face, paint.u.glyph.glyphID,
-                          FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP) != 0) {
+        if (RASTER_TIME(BoundsLoad,
+                        FT_Load_Glyph(m_face, paint.u.glyph.glyphID,
+                                      FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP)) !=
+            0) {
           throw std::runtime_error("Cannot measure COLRv1 glyph outline");
         }
         FT_BBox box{};
@@ -1103,8 +1114,9 @@ private:
 
   void paintLinearGradient(const FT_PaintLinearGradient &gradient) {
     bump(m_stats ? &m_stats->m_gradients : nullptr);
-    const auto stops =
-        collectGradientStops(m_face, gradient.colorline, m_palette);
+    const auto stops = RASTER_TIME(
+        LinearStops,
+        collectGradientStops(m_face, gradient.colorline, m_palette));
     if (stops.empty()) {
       return;
     }
@@ -1119,6 +1131,7 @@ private:
         std::fabs(determinant) <= 1e-6F) {
       return;
     }
+    RASTER_SCOPE(LinearPixels, m_width, m_height);
     for (int y = 0; y < m_height; ++y) {
       for (int x = 0; x < m_width; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
@@ -1140,8 +1153,9 @@ private:
 
   void paintRadialGradient(const FT_PaintRadialGradient &gradient) {
     bump(m_stats ? &m_stats->m_gradients : nullptr);
-    const auto stops =
-        collectGradientStops(m_face, gradient.colorline, m_palette);
+    const auto stops = RASTER_TIME(
+        RadialStops,
+        collectGradientStops(m_face, gradient.colorline, m_palette));
     if (stops.empty()) {
       return;
     }
@@ -1150,6 +1164,7 @@ private:
     const Vec2 c1 = fixedVec(gradient.c1);
     const float r0 = fixed16Dot16ToFloat(gradient.r0);
     const float r1 = fixed16Dot16ToFloat(gradient.r1);
+    RASTER_SCOPE(RadialPixels, m_width, m_height);
     for (int y = 0; y < m_height; ++y) {
       for (int x = 0; x < m_width; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
@@ -1174,7 +1189,8 @@ private:
   void paintSweepGradient(const FT_PaintSweepGradient &gradient) {
     bump(m_stats ? &m_stats->m_gradients : nullptr);
     const auto stops =
-        collectGradientStops(m_face, gradient.colorline, m_palette);
+        RASTER_TIME(SweepStops, collectGradientStops(m_face, gradient.colorline,
+                                                     m_palette));
     if (stops.empty()) {
       return;
     }
@@ -1188,6 +1204,7 @@ private:
     if (span == 0.0F && gradient.colorline.extend != FT_COLR_PAINT_EXTEND_PAD) {
       return;
     }
+    RASTER_SCOPE(SweepPixels, m_width, m_height);
     for (int y = 0; y < m_height; ++y) {
       for (int x = 0; x < m_width; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
@@ -1220,11 +1237,15 @@ private:
   Bitmap composeBitmaps(const Bitmap &backdrop, const Bitmap &source,
                         FT_Composite_Mode mode) {
     Bitmap result;
-    result.resize(m_width, m_height);
-    result.clear(0U, 0U, 0U, 0U);
+    {
+      RASTER_SCOPE(CompositeInit, m_width, m_height, 4);
+      result.resize(m_width, m_height);
+      result.clear(0U, 0U, 0U, 0U);
+    }
     const auto &src = source.rgba();
     const auto &back = backdrop.rgba();
     auto &dst = result.rgba();
+    RASTER_SCOPE(ComposePixels, m_width, m_height);
     for (int y = 0; y < m_height; ++y) {
       for (int x = 0; x < m_width; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y * m_width + x) * 4U;
@@ -1237,6 +1258,7 @@ private:
   }
 
   void blendSolid(const std::array<uint8_t, 4> &color) {
+    RASTER_SCOPE(SolidPixels, m_width, m_height);
     for (int y = 0; y < m_height; ++y) {
       for (int x = 0; x < m_width; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
@@ -1251,6 +1273,7 @@ private:
   }
 
   void blendBitmap(const Bitmap &source, bool applyClip) {
+    RASTER_SCOPE(BlendPixels, m_width, m_height);
 
     const auto &src = source.rgba();
     for (int y = 0; y < m_height; ++y) {
@@ -1288,7 +1311,11 @@ private:
 
   void pushClipMask(const AlphaMask &mask) {
     bump(m_stats ? &m_stats->m_clipPushes : nullptr);
-    m_clipStack.push_back(m_clipMask);
+    {
+      RASTER_SCOPE(ClipSave, m_clipMask.width, m_clipMask.height, 1);
+      m_clipStack.push_back(m_clipMask);
+    }
+    RASTER_SCOPE(ClipMultiply, mask.width, mask.height, 1);
     AlphaMask combined;
     combined.width = mask.width;
     combined.height = mask.height;
@@ -1323,6 +1350,7 @@ private:
   // Clip the painted glyph as a whole so overlapping layers share one edge.
   void applyClipBox(Bitmap &image, const FT_ClipBox &box) const {
     const auto mask = clipBoxMask(box);
+    RASTER_SCOPE(ClipBoxAlpha, m_width, m_height);
     auto &rgba = image.rgba();
     for (std::size_t i = 0; i < mask.data.size(); ++i) {
       const auto coverage = mask.data[i];
@@ -1338,6 +1366,7 @@ private:
   }
 
   AlphaMask clipBoxMask(const FT_ClipBox &box) const {
+    RASTER_SCOPE(ClipBoxMask, m_width, m_height, 1);
     FT_Vector points[] = {box.bottom_left, box.top_left, box.top_right,
                           box.bottom_right};
     for (auto &p : points) {
@@ -1361,25 +1390,29 @@ private:
     bitmap.buffer = mask.data.data();
     bitmap.num_grays = 256;
     bitmap.pixel_mode = FT_PIXEL_MODE_GRAY;
-    if (FT_Outline_Get_Bitmap(m_face->glyph->library, &outline, &bitmap) != 0) {
+    if (RASTER_TIME(ClipBoxFT, FT_Outline_Get_Bitmap(m_face->glyph->library,
+                                                     &outline, &bitmap)) != 0) {
       throw std::runtime_error("Cannot rasterize COLRv1 clip box");
     }
     return mask;
   }
 
   AlphaMask rasterizeGlyphMask(FT_UInt glyphId) {
-    AlphaMask mask = makeFullMask(m_width, m_height, 0U);
+    AlphaMask mask = RASTER_TIME(MaskInit, makeFullMask(m_width, m_height, 0U));
+    RASTER_RECORD(MaskInit, bytes, mask.data.size());
     const AffineTransform &transform = m_transformStack.back();
     FT_Matrix matrix = toFTMatrix(transform);
     FT_Vector delta = toFTVector(transform);
     FaceTransformGuard guard(m_face, matrix, delta);
 
-    if (FT_Load_Glyph(m_face, glyphId, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP) !=
-        0) {
+    if (RASTER_TIME(MaskLoad,
+                    FT_Load_Glyph(m_face, glyphId,
+                                  FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP)) != 0) {
       throw std::runtime_error(
           "COLRv1クリップ用のグリフ読み込みに失敗しました");
     }
-    if (FT_Render_Glyph(m_face->glyph, FT_RENDER_MODE_NORMAL) != 0) {
+    if (RASTER_TIME(MaskRender, FT_Render_Glyph(m_face->glyph,
+                                                FT_RENDER_MODE_NORMAL)) != 0) {
       throw std::runtime_error("COLRv1クリップ用のラスタライズに失敗しました");
     }
 
@@ -1387,6 +1420,7 @@ private:
     const FT_Bitmap &bitmap = slot->bitmap;
     const int destX = slot->bitmap_left - m_bounds.minX;
     const int destY = m_bounds.maxY - slot->bitmap_top;
+    RASTER_SCOPE(MaskCopy, bitmap.width, bitmap.rows, 1);
     for (int y = 0; y < static_cast<int>(bitmap.rows); ++y) {
       const int targetY = destY + y;
       if (targetY < 0 || targetY >= m_height) {
@@ -1411,8 +1445,11 @@ private:
     m_targetStack.push_back(m_currentTargetPtr);
     m_groupStack.push_back(std::make_unique<Bitmap>());
     Bitmap &bitmap = *m_groupStack.back();
-    bitmap.resize(m_width, m_height);
-    bitmap.clear(0U, 0U, 0U, 0U);
+    {
+      RASTER_SCOPE(GroupInit, m_width, m_height, 4);
+      bitmap.resize(m_width, m_height);
+      bitmap.clear(0U, 0U, 0U, 0U);
+    }
     m_currentTargetPtr = &bitmap;
     log("push group");
   }
@@ -1552,7 +1589,9 @@ GlyphSurface renderColrV1Glyph(FT_Face face, std::uint32_t glyphId,
     throw std::runtime_error("COLRv1ペイントが見つかりません");
   }
 
-  if (FT_Load_Glyph(face, glyphId, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP) != 0) {
+  if (RASTER_TIME(OutlineLoad,
+                  FT_Load_Glyph(face, glyphId,
+                                FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP)) != 0) {
     throw std::runtime_error("COLRv1グリフメトリクスの取得に失敗しました");
   }
 
