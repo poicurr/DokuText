@@ -183,6 +183,17 @@ int main() try {
   snapshotLifetime(renderer, context, options);
   tooLarge(renderer, renderer.layoutLine(context, "AB"), 0, options);
   tooLarge(renderer, renderer.layoutText(context, "G\nAB"), 1, options);
+  context.pixelSize = 128;
+  options.pixelSize = context.pixelSize;
+  options.atlasContext = {1024, 1024, 1};
+  TextAtlas mixed(options), mixedReference(options);
+  const auto paragraph = renderer.layoutText(context, "GABH\nJLTU");
+  const auto run = compare(renderer, paragraph, mixed, mixedReference, 8, 2);
+  const auto &snapshot = run.atlases.front();
+  check(snapshot.pages.size() == 2 && snapshot.entries.size() == 8 &&
+            snapshot.pages[0].image.rgba.size() == 4 * 1024 * 1024 &&
+            snapshot.pages[1].image.rgba.size() == 4 * 1024 * 1024,
+        "mixed paragraph owns 8 MiB of page pixels and all eight entries");
   return 0;
 } catch (const std::exception &e) {
   std::cerr << "LowLevelAtlasUpdate: " << e.what() << '\n';
