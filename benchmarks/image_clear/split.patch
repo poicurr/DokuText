@@ -1,0 +1,68 @@
+diff --git a/src/adapter/render/ColrV1Renderer.cpp b/src/adapter/render/ColrV1Renderer.cpp
+index 0feb90c..8926073 100644
+--- a/src/adapter/render/ColrV1Renderer.cpp
++++ b/src/adapter/render/ColrV1Renderer.cpp
+@@ -863,8 +863,14 @@ public:
+
+     {
+       RASTER_SCOPE(RootImage, m_width, m_height, 4);
+-      m_target.resize(m_width, m_height);
+-      m_target.clear(0U, 0U, 0U, 0U);
++      {
++        RASTER_SCOPE(RootImageResize, m_width, m_height, 4);
++        m_target.resize(m_width, m_height);
++      }
++      {
++        RASTER_SCOPE(RootImageClear, m_width, m_height, 4);
++        m_target.clear(0U, 0U, 0U, 0U);
++      }
+     }
+     m_clipMask = RASTER_TIME(RootMask, makeFullMask(m_width, m_height, 255U));
+     RASTER_RECORD(RootMask, bytes, m_clipMask.data.size());
+@@ -1253,8 +1259,14 @@ private:
+     Bitmap result;
+     {
+       RASTER_SCOPE(CompositeInit, m_width, m_height, 4);
+-      result.resize(m_width, m_height);
+-      result.clear(0U, 0U, 0U, 0U);
++      {
++        RASTER_SCOPE(CompositeInitResize, m_width, m_height, 4);
++        result.resize(m_width, m_height);
++      }
++      {
++        RASTER_SCOPE(CompositeInitClear, m_width, m_height, 4);
++        result.clear(0U, 0U, 0U, 0U);
++      }
+     }
+     const auto &src = source.rgba();
+     const auto &back = backdrop.rgba();
+@@ -1456,8 +1468,14 @@ private:
+     Bitmap &bitmap = *m_groupStack.back();
+     {
+       RASTER_SCOPE(GroupInit, m_width, m_height, 4);
+-      bitmap.resize(m_width, m_height);
+-      bitmap.clear(0U, 0U, 0U, 0U);
++      {
++        RASTER_SCOPE(GroupInitResize, m_width, m_height, 4);
++        bitmap.resize(m_width, m_height);
++      }
++      {
++        RASTER_SCOPE(GroupInitClear, m_width, m_height, 4);
++        bitmap.clear(0U, 0U, 0U, 0U);
++      }
+     }
+     m_currentTargetPtr = &bitmap;
+     log("push group");
+diff --git a/src/core/RasterProfile.hpp b/src/core/RasterProfile.hpp
+index 5632fca..b4d66ec 100644
+--- a/src/core/RasterProfile.hpp
++++ b/src/core/RasterProfile.hpp
+@@ -35,7 +35,7 @@ struct Metric {
+   X(CompositeInit) X(LinearStops) X(RadialStops) X(SweepStops) \
+   X(LinearPixels) X(RadialPixels) X(SweepPixels) X(SolidPixels) \
+   X(SolidSourceDecode) X(RadialInterpolated) X(RadialOpaque) \
+-  X(ComposePixels) X(BlendPixels) X(GroupBlit) X(ClipBoxMask) X(ClipBoxFT) X(ClipBoxAlpha)
++  X(ComposePixels) X(BlendPixels) X(GroupBlit) X(ClipBoxMask) X(ClipBoxFT) X(ClipBoxAlpha) X(RootImageResize) X(RootImageClear) X(GroupInitResize) X(GroupInitClear) X(CompositeInitResize) X(CompositeInitClear)
+
+ enum class Stage {
+ #define DOKU_STAGE(name) name,
