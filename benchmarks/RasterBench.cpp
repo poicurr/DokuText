@@ -198,6 +198,28 @@ auto prepare(TextSystem &system, TextAtlas &atlas, const TextRequest &request) {
     return system.prepareLine(atlas, request);
 }
 
+enum class PrepareState { Empty, Registered, AfterPlan };
+
+void checkPrepareWork(const Sample &s, const Input &input, PrepareState state,
+                      bool cold = false) {
+  checkWork(s, input, state == PrepareState::Empty, cold);
+#ifdef DOKU_TEXT_RASTER_PROBES
+  using enum profile::Stage;
+  auto count = [&](profile::Stage stage) {
+    return s.probes.metrics[static_cast<std::size_t>(stage)].calls;
+  };
+  const bool hit = state == PrepareState::Registered;
+  const bool planned = state == PrepareState::AfterPlan;
+  require(count(AtlasHit) == (hit ? input.clusters : 0) &&
+              count(PlanReuse) == (planned ? input.unique() : 0) &&
+              count(PendingReuse) ==
+                  (hit ? 0 : input.clusters - input.unique()) &&
+              count(ClusterInit) == (hit || planned ? 0 : input.unique()) &&
+              count(ClusterBlit) == (hit || planned ? 0 : input.unique()),
+          "unexpected atlas, planned image, or cluster composition work");
+#endif
+}
+
 template <bool Paragraph> void runSystem(Results &r, TextRequest request) {
   const auto &input = r.input;
   const char *api =
@@ -218,7 +240,7 @@ template <bool Paragraph> void runSystem(Results &r, TextRequest request) {
     auto result =
         measure(s, [&] { return prepare<Paragraph>(fresh, atlas, request); });
     checkPrepared(result, input, false, s);
-    checkWork(s, input, true, true);
+    checkPrepareWork(s, input, PrepareState::Empty, true);
     r.add(api, "first", i, std::move(s));
   }
   TextSystem system;
@@ -230,19 +252,19 @@ template <bool Paragraph> void runSystem(Results &r, TextRequest request) {
                 seed);
 
   for (int i = -WARMUPS; i < r.repeats; ++i) {
-    auto run = [&](TextAtlas &atlas, bool hit) {
+    auto run = [&](TextAtlas &atlas, PrepareState state) {
       Sample s;
       auto result = measure(
           s, [&] { return prepare<Paragraph>(system, atlas, request); });
-      checkPrepared(result, input, hit, s);
-      checkWork(s, input, !hit, false);
+      checkPrepared(result, input, state == PrepareState::Registered, s);
+      checkPrepareWork(s, input, state);
       return s;
     };
     {
       auto empty = system.createAtlas(o);
-      r.add(api, "empty", i, run(empty, false));
+      r.add(api, "empty", i, run(empty, PrepareState::Empty));
     }
-    r.add(api, "registered", i, run(registered, true));
+    r.add(api, "registered", i, run(registered, PrepareState::Registered));
     auto planned = system.createAtlas(o);
     Sample plan;
     auto estimate = measure(plan, [&] {
@@ -254,7 +276,15 @@ template <bool Paragraph> void runSystem(Results &r, TextRequest request) {
             "incomplete or mutating plan");
     checkWork(plan, input, true, false);
     plan.added = plan.pages = 0;
-    auto afterPlan = run(planned, false);
+    auto afterPlan = run(planned, PrepareState::AfterPlan);
+#ifdef DOKU_TEXT_RASTER_PROBES
+    const auto &held = plan.probes[profile::Stage::PlanRetained];
+    require(held.calls == input.unique() &&
+                held.bytes == estimate.estimatedUploadBytes &&
+                plan.probes[profile::Stage::PlanLimit].calls == 0 &&
+                afterPlan.probes[profile::Stage::PlanReuse].bytes == held.bytes,
+            "plan handoff volume");
+#endif
     Sample pair = afterPlan;
     pair.ns += plan.ns;
 #ifdef DOKU_TEXT_RASTER_PROBES

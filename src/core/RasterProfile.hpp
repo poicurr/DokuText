@@ -28,6 +28,7 @@ struct Metric {
   X(RasterFlatten) X(LayoutLine) X(LayoutText) X(DrawLine) X(DrawText) \
   X(Ensure) X(EnsureHit) X(EnsureMiss) X(Pack) X(PageInit) X(PageUpdateCopy) X(AtlasCopy) X(CacheImageCopy) \
   X(Submission) X(Snapshot) X(UploadPlan) \
+  X(PlanRetained) X(PlanLimit) X(PlanReuse) \
   X(PlanLookup) X(Paint) X(GraphBounds) X(BoundsLoad) X(RootImage) X(RootMask) X(MaskInit) X(MaskLoad) \
   X(MaskRender) X(MaskCopy) X(ClipSave) X(ClipMultiply) X(GroupInit) \
   X(CompositeInit) X(LinearStops) X(RadialStops) X(SweepStops) \

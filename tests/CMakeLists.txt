@@ -24,6 +24,11 @@ endfunction()
 
 add_dokutext_test_with_fonts(DokuTextTestRenderTextApi RenderTextApiTest.cpp)
 add_dokutext_test(DokuTextTestColrAtlas ColrAtlasTest.cpp)
+add_dokutext_test(DokuTextTestAppendPlanReuse AppendPlanReuseTest.cpp)
+target_include_directories(DokuTextTestAppendPlanReuse PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if (DOKU_TEXT_BUILD_RASTER_BENCH AND DOKU_TEXT_RASTER_PROBES)
+  target_compile_definitions(DokuTextTestAppendPlanReuse PRIVATE DOKU_TEXT_RASTER_PROBES)
+endif()
 add_dokutext_test_with_fonts(
   DokuTextTestColrV1GradientRender
   ColrV1GradientRenderTest.cpp

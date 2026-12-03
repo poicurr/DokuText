@@ -2200,6 +2200,7 @@ namespace {
 struct PendingGlyphImage {
   GlyphBitmap bitmap;
   GlyphImageMetrics metrics;
+  bool fromPlan = false;
 };
 
 using PendingGlyphImages = std::unordered_map<std::uint64_t, PendingGlyphImage>;
@@ -3534,14 +3535,19 @@ computeBakedAtlasRevision(const TextAtlasBakeRequest &request,
   return hash;
 }
 
+template <typename Settings>
+bool sameRasterSettings(const TextRequest &request, const Settings &settings) {
+  return request.fontChainId.value == settings.fontChainId.value &&
+         request.pixelSize == settings.pixelSize &&
+         request.paletteIndex == settings.paletteIndex &&
+         request.foregroundColor == settings.foregroundColor;
+}
+
 template <typename AtlasSettings>
 bool matchesAtlasSettings(const TextRequest &request,
                           const AtlasSettings &settings, DiagnosticCode code,
                           std::vector<Diagnostic> &diagnostics) {
-  if (request.fontChainId.value == settings.fontChainId.value &&
-      request.pixelSize == settings.pixelSize &&
-      request.paletteIndex == settings.paletteIndex &&
-      request.foregroundColor == settings.foregroundColor) {
+  if (sameRasterSettings(request, settings)) {
     return true;
   }
 
@@ -3907,6 +3913,36 @@ class TextSystem::Impl {
 public:
   Impl() : m_renderer(m_context) {}
 
+  // One exact request key and its RGBA payloads share the byte allowance.
+  static constexpr std::size_t MAX_PLAN_BYTES = 1024 * 1024;
+  static constexpr std::size_t MAX_PLAN_IMAGES = 32;
+
+  struct PlannedImages {
+    TextRequest request;
+    PendingGlyphImages images;
+
+    bool matches(const TextRequest &next) const {
+      const auto &a = request.layoutOptions;
+      const auto &b = next.layoutOptions;
+      return sameRasterSettings(request, next) &&
+             request.verifyMetrics == next.verifyMetrics &&
+             a.wrappingWidth == b.wrappingWidth &&
+             a.horizontalAlign == b.horizontalAlign &&
+             a.lineSpacingMultiplier == b.lineSpacingMultiplier &&
+             a.baselinePolicy == b.baselinePolicy && request.text == next.text;
+    }
+  };
+
+  void takePlannedImages(const TextRequest &request,
+                         PendingGlyphImages &pending) {
+    if (m_plannedImages) {
+      if (m_plannedImages->matches(request)) {
+        pending.swap(m_plannedImages->images);
+      }
+      m_plannedImages.reset();
+    }
+  }
+
   template <typename Atlas>
   auto makeAtlasImageFetcher(const TextLayoutContext &context,
                              const Atlas &atlas,
@@ -3933,16 +3969,25 @@ public:
 
       auto [it, inserted] = pendingImages->try_emplace(glyph.handle.value);
       PendingGlyphImage &pending = it->second;
-      RASTER_RECORD(PendingReuse, calls, !inserted);
       if (inserted) {
         pending.bitmap = m_renderer.m_impl->renderCluster(
             context, cluster, session, glyph.clusterIndex, diagnostics);
         pending.metrics = glyphImageMetrics(pending.bitmap, glyph.isColorGlyph);
-      } else if (pending.bitmap.image.rgba.empty()) {
-        diagnostics.push_back(
-            {DiagnosticSeverity::Warning, DiagnosticCode::MissingGlyphCluster,
-             0, glyph.clusterIndex, "glyph cluster could not be rasterized",
-             cluster.text, cluster.codePoints, cluster.fontPath});
+      } else if (pending.fromPlan) {
+        // The current cluster handle identifies the composed image. A plain
+        // single-glyph handle does not encode advance; use this shape's value.
+        pending.bitmap.advance = glyph.glyph.advance;
+        pending.fromPlan = false;
+        RASTER_RECORD(PlanReuse, calls, 1);
+        RASTER_RECORD(PlanReuse, bytes, pending.bitmap.image.rgba.size());
+      } else {
+        RASTER_RECORD(PendingReuse, calls, 1);
+        if (pending.bitmap.image.rgba.empty()) {
+          diagnostics.push_back(
+              {DiagnosticSeverity::Warning, DiagnosticCode::MissingGlyphCluster,
+               0, glyph.clusterIndex, "glyph cluster could not be rasterized",
+               cluster.text, cluster.codePoints, cluster.fontPath});
+        }
       }
       setImageMetrics(glyph.glyph, pending.metrics);
       glyph.glyph.advance = pending.bitmap.advance;
@@ -3989,6 +4034,7 @@ public:
 
   DokuTextContext m_context;
   DokuText m_renderer;
+  std::optional<PlannedImages> m_plannedImages;
 };
 
 TextSystem::TextSystem() : m_impl(std::make_unique<Impl>()) {}
@@ -4015,6 +4061,7 @@ TextAtlas TextSystem::createAtlas(const TextAtlasOptions &options) const {
 
 BakedTextAtlas
 TextSystem::bakeTextAtlas(const TextAtlasBakeRequest &request) const {
+  m_impl->m_plannedImages.reset();
   const auto startTime = std::chrono::steady_clock::now();
   BakedTextAtlas bakedAtlas(request);
   TextSeedRequest seedRequest;
@@ -4154,6 +4201,7 @@ TextAtlasAppendPlan TextSystem::buildTextAtlasAppendPlan(
 TextAtlasAppendPlan TextSystem::buildTextAtlasAppendPlan(
     const TextAtlas &atlas, const TextRequest &request,
     const TextAtlasAppendBudget &budget) const {
+  m_impl->m_plannedImages.reset();
   TextAtlasAppendPlan plan;
   if (!matchesAtlasSettings(request, atlas.options(),
                             DiagnosticCode::CompatibilityConstraintViolation,
@@ -4201,15 +4249,29 @@ TextAtlasAppendPlan TextSystem::buildTextAtlasAppendPlan(
   // color glyphs. Only unique, missing candidates reach this stage.
   DokuText::Impl::RasterSession session;
   std::vector<Diagnostic> diagnostics;
+  PendingGlyphImages retained;
+  const auto imageAllowance =
+      Impl::MAX_PLAN_BYTES -
+      std::min(request.text.size(), Impl::MAX_PLAN_BYTES);
+  std::size_t retainedBytes = 0;
   std::size_t renderableCount = 0;
   plan.estimatedColorGlyphCount = 0;
   for (std::size_t index = 0; index < missingClusters.size(); ++index) {
-    const GlyphBitmap bitmap = m_impl->m_renderer.m_impl->renderCluster(
+    GlyphBitmap bitmap = m_impl->m_renderer.m_impl->renderCluster(
         context, *missingClusters[index], session, 0, diagnostics);
     if (bitmap.image.rgba.empty()) {
       continue;
     }
-    plan.estimatedUploadBytes += bitmap.image.rgba.size();
+    const auto bytes = bitmap.image.rgba.size();
+    plan.estimatedUploadBytes += bytes;
+    if (retained.size() < Impl::MAX_PLAN_IMAGES &&
+        bytes <= imageAllowance - retainedBytes) {
+      const auto &candidate = plan.candidates[index];
+      const auto metrics = glyphImageMetrics(bitmap, candidate.isColorGlyph);
+      retained.emplace(candidate.handle.value,
+                       PendingGlyphImage{std::move(bitmap), metrics, true});
+      retainedBytes += bytes;
+    }
     if (plan.candidates[index].isColorGlyph) {
       ++plan.estimatedColorGlyphCount;
     }
@@ -4222,6 +4284,15 @@ TextAtlasAppendPlan TextSystem::buildTextAtlasAppendPlan(
   plan.estimatedGlyphCount = renderableCount;
   plan.budgetExceeded = budget.maxAtlasUploadBytes > 0 &&
                         plan.estimatedUploadBytes > budget.maxAtlasUploadBytes;
+  if (!plan.budgetExceeded && !retained.empty()) {
+    RASTER_RECORD(PlanRetained, calls, retained.size());
+    RASTER_RECORD(PlanRetained, bytes, retainedBytes);
+    m_impl->m_plannedImages.emplace(request, std::move(retained));
+  }
+  RASTER_RECORD(PlanLimit, calls,
+                renderableCount >= Impl::MAX_PLAN_IMAGES ||
+                    (renderableCount != 0 &&
+                     plan.estimatedUploadBytes >= imageAllowance));
   return plan;
 }
 
@@ -4271,6 +4342,7 @@ TextProbeResult TextSystem::probeText(const TextAtlas &atlas,
 TextAtlasSeedResult
 TextSystem::seedAtlas(TextAtlas &atlas,
                       const TextSeedRequest &seedRequest) const {
+  m_impl->m_plannedImages.reset();
   TextAtlasSeedResult result;
   result.seedRequest = seedRequest;
   result.codePoints = makeTextSeedCodepoints(seedRequest);
@@ -4336,6 +4408,10 @@ PreparedTextLine
 TextSystem::prepareLine(TextAtlas &atlas, const TextRequest &request,
                         const TextPrepareOptions &options) const {
   PreparedTextLine result;
+  PendingGlyphImages pending;
+  if (options.allowGlyphAppend) {
+    m_impl->takePlannedImages(request, pending);
+  }
   if (!matchesAtlasSettings(request, atlas.options(),
                             DiagnosticCode::CompatibilityConstraintViolation,
                             result.diagnostics)) {
@@ -4344,7 +4420,6 @@ TextSystem::prepareLine(TextAtlas &atlas, const TextRequest &request,
     return result;
   }
   auto &cache = *atlas.cache().m_impl;
-  PendingGlyphImages pending;
   result.layout = m_impl->layoutAtlasLine(
       makeTextLayoutContext(request), request.text, cache,
       options.allowGlyphAppend ? &pending : nullptr);
@@ -4392,6 +4467,10 @@ PreparedTextParagraph
 TextSystem::prepareText(TextAtlas &atlas, const TextRequest &request,
                         const TextPrepareOptions &options) const {
   PreparedTextParagraph result;
+  PendingGlyphImages pending;
+  if (options.allowGlyphAppend) {
+    m_impl->takePlannedImages(request, pending);
+  }
   if (!matchesAtlasSettings(request, atlas.options(),
                             DiagnosticCode::CompatibilityConstraintViolation,
                             result.diagnostics)) {
@@ -4400,7 +4479,6 @@ TextSystem::prepareText(TextAtlas &atlas, const TextRequest &request,
     return result;
   }
   auto &cache = *atlas.cache().m_impl;
-  PendingGlyphImages pending;
   result.layout = m_impl->layoutAtlasText(
       makeTextLayoutContext(request), request.text, cache,
       options.allowGlyphAppend ? &pending : nullptr);
