@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -181,6 +182,7 @@ struct TextAtlasOptions {
   unsigned int pixelSize = 128;
   unsigned int paletteIndex = 0;
   AtlasBuildContext atlasContext;
+  std::optional<ForegroundColor> foregroundColor = std::nullopt;
 };
 
 struct TextAtlasBakeRequest {
@@ -192,6 +194,7 @@ struct TextAtlasBakeRequest {
   std::vector<TextSeedPreset> seedPresets;
   std::vector<TextSeedRange> customRanges;
   std::vector<std::string> seedTexts;
+  std::optional<ForegroundColor> foregroundColor = std::nullopt;
 };
 
 struct TextAtlasSeedResult {
@@ -339,6 +342,7 @@ struct TextAtlasAppendPlan {
   // one of the glyph-count budgets was already exceeded.
   std::size_t estimatedUploadBytes = 0;
   bool budgetExceeded = false;
+  std::vector<Diagnostic> diagnostics;
 };
 
 } // namespace doku::text

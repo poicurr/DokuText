@@ -23,6 +23,7 @@ function(add_dokutext_test_with_fonts target_name source_file)
 endfunction()
 
 add_dokutext_test_with_fonts(DokuTextTestRenderTextApi RenderTextApiTest.cpp)
+add_dokutext_test(DokuTextTestColrAtlas ColrAtlasTest.cpp)
 add_dokutext_test_with_fonts(
   DokuTextTestColrV1GradientRender
   ColrV1GradientRenderTest.cpp

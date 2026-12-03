@@ -1,4 +1,5 @@
 #include "ColrV1Renderer.hpp"
+#include "core/ir/ColorMath.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -7,15 +8,21 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include FT_COLOR_H
+#include FT_OUTLINE_H
 
 namespace {
+using doku::text::detail::linearChannel;
+using doku::text::detail::srgbChannel;
 
 constexpr int kMaxRecursionDepth = 8;
 constexpr float kPi = 3.14159265358979323846F;
@@ -47,9 +54,17 @@ struct Vec2 {
   float y = 0.0F;
 };
 
+struct PremulRgba {
+  float r = 0.0F;
+  float g = 0.0F;
+  float b = 0.0F;
+  float a = 0.0F;
+};
+
 struct GradientStop {
   float offset = 0.0F;
   std::array<uint8_t, 4> color{};
+  PremulRgba linear;
 };
 
 [[nodiscard]] int roundFrom26Dot6(FT_Pos value) {
@@ -123,10 +138,9 @@ skewTransform(float xAngleRadians, float yAngleRadians, float cx, float cy) {
   const float tanY = std::tan(yAngleRadians);
   AffineTransform transform;
   transform.xx = 1.0F;
-  transform.xy = tanX;
+  transform.xy = -tanX;
   transform.yx = tanY;
-  transform.yy = 1.0F + tanX * tanY;
-  transform.dx = -tanX * cy;
+  transform.dx = tanX * cy;
   transform.dy = -tanY * cx;
   return transform;
 }
@@ -178,13 +192,6 @@ skewTransform(float xAngleRadians, float yAngleRadians, float cx, float cy) {
 
 [[nodiscard]] float cross(Vec2 a, Vec2 b) { return a.x * b.y - a.y * b.x; }
 
-struct PremulRgba {
-  float r = 0.0F;
-  float g = 0.0F;
-  float b = 0.0F;
-  float a = 0.0F;
-};
-
 struct FloatRgb {
   float r = 0.0F;
   float g = 0.0F;
@@ -201,9 +208,8 @@ struct FloatRgb {
 
 [[nodiscard]] PremulRgba toPremul(const uint8_t *rgba) {
   const float alpha = static_cast<float>(rgba[3]) / 255.0F;
-  return {static_cast<float>(rgba[0]) / 255.0F * alpha,
-          static_cast<float>(rgba[1]) / 255.0F * alpha,
-          static_cast<float>(rgba[2]) / 255.0F * alpha, alpha};
+  return {linearChannel(rgba[0]) * alpha, linearChannel(rgba[1]) * alpha,
+          linearChannel(rgba[2]) * alpha, alpha};
 }
 
 [[nodiscard]] PremulRgba clampPremul(PremulRgba color) {
@@ -220,12 +226,9 @@ void storePremul(uint8_t *dst, PremulRgba color) {
     dst[0] = dst[1] = dst[2] = dst[3] = 0U;
     return;
   }
-  dst[0] = static_cast<uint8_t>(
-      std::clamp(color.r / color.a, 0.0F, 1.0F) * 255.0F + 0.5F);
-  dst[1] = static_cast<uint8_t>(
-      std::clamp(color.g / color.a, 0.0F, 1.0F) * 255.0F + 0.5F);
-  dst[2] = static_cast<uint8_t>(
-      std::clamp(color.b / color.a, 0.0F, 1.0F) * 255.0F + 0.5F);
+  dst[0] = srgbChannel(color.r / color.a);
+  dst[1] = srgbChannel(color.g / color.a);
+  dst[2] = srgbChannel(color.b / color.a);
   dst[3] =
       static_cast<uint8_t>(std::clamp(color.a, 0.0F, 1.0F) * 255.0F + 0.5F);
 }
@@ -500,12 +503,13 @@ collectGradientStops(FT_Face face, const FT_ColorLine &colorLine,
     GradientStop gradientStop;
     gradientStop.offset = static_cast<float>(stop.stop_offset) / 65536.0F;
     gradientStop.color = resolveColor(palette, stop.color);
+    gradientStop.linear = toPremul(gradientStop.color.data());
     stops.push_back(gradientStop);
   }
-  std::sort(stops.begin(), stops.end(),
-            [](const GradientStop &lhs, const GradientStop &rhs) {
-              return lhs.offset < rhs.offset;
-            });
+  std::stable_sort(stops.begin(), stops.end(),
+                   [](const GradientStop &lhs, const GradientStop &rhs) {
+                     return lhs.offset < rhs.offset;
+                   });
   return stops;
 }
 
@@ -522,6 +526,9 @@ collectGradientStops(FT_Face face, const FT_ColorLine &colorLine,
       float wrapped = std::fmod(value - minOffset, length);
       if (wrapped < 0.0F) {
         wrapped += length;
+      }
+      if (wrapped == 0.0F && value > maxOffset) {
+        return maxOffset;
       }
       return minOffset + wrapped;
     }
@@ -549,12 +556,17 @@ sampleColorLine(float value, const std::vector<GradientStop> &stops,
   }
   const float minOffset = stops.front().offset;
   const float maxOffset = stops.back().offset;
-  if (maxOffset - minOffset <= 1e-6F) {
-    return stops.front().color;
+  if (minOffset == maxOffset) {
+    if (stops.size() > 1 && extend != FT_COLR_PAINT_EXTEND_PAD) {
+      return {};
+    }
+    return value < minOffset ? stops.front().color : stops.back().color;
   }
-  value = applyExtend(value, minOffset, maxOffset, extend);
-  if (value <= stops.front().offset) {
-    return stops.front().color;
+  if (value < minOffset || value > maxOffset) {
+    if (extend == FT_COLR_PAINT_EXTEND_PAD) {
+      return value < minOffset ? stops.front().color : stops.back().color;
+    }
+    value = applyExtend(value, minOffset, maxOffset, extend);
   }
   if (value >= stops.back().offset) {
     return stops.back().color;
@@ -570,43 +582,48 @@ sampleColorLine(float value, const std::vector<GradientStop> &stops,
   }
   const float factor = (value - stopA.offset) / span;
   std::array<uint8_t, 4> result{};
-  for (int i = 0; i < 4; ++i) {
-    const float c0 = static_cast<float>(stopA.color[i]);
-    const float c1 = static_cast<float>(stopB.color[i]);
-    result[i] =
-        static_cast<uint8_t>(std::clamp(c0 + (c1 - c0) * factor, 0.0F, 255.0F));
-  }
+  const auto &a = stopA.linear;
+  const auto &b = stopB.linear;
+  storePremul(result.data(),
+              {std::lerp(a.r, b.r, factor), std::lerp(a.g, b.g, factor),
+               std::lerp(a.b, b.b, factor), std::lerp(a.a, b.a, factor)});
   return result;
 }
 
-[[nodiscard]] float solveRadialParameter(Vec2 point, Vec2 c0, Vec2 c1, float r0,
-                                         float r1) {
+[[nodiscard]] std::optional<float>
+solveRadialParameter(Vec2 point, Vec2 c0, Vec2 c1, float r0, float r1) {
   const Vec2 g = subtract(c1, c0);
   const Vec2 q = subtract(point, c0);
-  const float dr = r1 - r0;
-  const float A = dot(g, g) - dr * dr;
-  const float B = -2.0F * (dot(q, g) + r0 * dr);
-  const float C = dot(q, q) - r0 * r0;
-  float t = 0.0F;
-  if (std::fabs(A) <= 1e-6F) {
-    if (std::fabs(B) <= 1e-6F) {
-      return 0.0F;
+  const double dr = static_cast<double>(r1) - r0;
+  const auto product = [](Vec2 x, Vec2 y) {
+    return static_cast<double>(x.x) * y.x + static_cast<double>(x.y) * y.y;
+  };
+  const double a = product(g, g) - dr * dr;
+  const double b = -2.0 * (product(q, g) + r0 * dr);
+  const double c = product(q, q) - static_cast<double>(r0) * r0;
+  const auto valid = [&](double t) -> std::optional<float> {
+    if (r0 + t * dr > 0.0) {
+      return static_cast<float>(t);
     }
-    t = -C / B;
-  } else {
-    float discriminant = B * B - 4.0F * A * C;
-    if (discriminant < 0.0F) {
-      discriminant = 0.0F;
-    }
-    const float sqrtDisc = std::sqrt(discriminant);
-    const float t0 = (-B + sqrtDisc) / (2.0F * A);
-    const float t1 = (-B - sqrtDisc) / (2.0F * A);
-    t = std::max(t0, t1);
-    if (t < 0.0F) {
-      t = std::min(t0, t1);
-    }
+    return std::nullopt;
+  };
+  if (a == 0.0) {
+    return b == 0.0 ? std::nullopt : valid(-c / b);
   }
-  return t;
+  const double discriminant = b * b - 4.0 * a * c;
+  if (discriminant < 0.0) {
+    return std::nullopt;
+  }
+  const double root = -0.5 * (b + std::copysign(std::sqrt(discriminant), b));
+  if (root == 0.0) {
+    return valid(0.0);
+  }
+  const double first = root / a;
+  const double second = c / root;
+  if (auto t = valid(std::max(first, second))) {
+    return t;
+  }
+  return valid(std::min(first, second));
 }
 
 [[nodiscard]] float normalizeAngle(float angle) {
@@ -618,47 +635,57 @@ sampleColorLine(float value, const std::vector<GradientStop> &stops,
   return normalized;
 }
 
-[[nodiscard]] Bounds computeBounds(FT_Face face, std::uint32_t glyphId) {
-  Bounds bounds{};
-  FT_ClipBox clipBox{};
-  if (FT_Get_Color_Glyph_ClipBox(face, glyphId, &clipBox)) {
-    const FT_Pos xs[] = {clipBox.bottom_left.x, clipBox.top_left.x,
-                         clipBox.top_right.x, clipBox.bottom_right.x};
-    const FT_Pos ys[] = {clipBox.bottom_left.y, clipBox.top_left.y,
-                         clipBox.top_right.y, clipBox.bottom_right.y};
-    int minX = std::numeric_limits<int>::max();
-    int maxX = std::numeric_limits<int>::min();
-    int minY = std::numeric_limits<int>::max();
-    int maxY = std::numeric_limits<int>::min();
-    for (FT_Pos x : xs) {
-      minX = std::min(minX, floorFrom26Dot6(x));
-      maxX = std::max(maxX, ceilFrom26Dot6(x));
-    }
-    for (FT_Pos y : ys) {
-      minY = std::min(minY, floorFrom26Dot6(y));
-      maxY = std::max(maxY, ceilFrom26Dot6(y));
-    }
-    bounds.minX = minX;
-    bounds.maxX = maxX;
-    bounds.minY = minY;
-    bounds.maxY = maxY;
-    return bounds;
-  }
+[[nodiscard]] Bounds clipBounds(const FT_ClipBox &box) {
+  const auto xs = {box.bottom_left.x, box.top_left.x, box.top_right.x,
+                   box.bottom_right.x};
+  const auto ys = {box.bottom_left.y, box.top_left.y, box.top_right.y,
+                   box.bottom_right.y};
+  return {floorFrom26Dot6(std::min(xs)), ceilFrom26Dot6(std::max(xs)),
+          floorFrom26Dot6(std::min(ys)), ceilFrom26Dot6(std::max(ys))};
+}
 
-  if (FT_Load_Glyph(face, glyphId, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP) != 0) {
-    throw std::runtime_error("COLRv1境界計算用のグリフ読み込みに失敗しました");
-  }
-  const FT_GlyphSlot slot = face->glyph;
-  const int bearingX = roundFrom26Dot6(slot->metrics.horiBearingX);
-  const int bearingY = roundFrom26Dot6(slot->metrics.horiBearingY);
-  const int width = roundFrom26Dot6(slot->metrics.width);
-  const int height = roundFrom26Dot6(slot->metrics.height);
+// A missing bound represents an unbounded paint. An empty box paints no pixels.
+using PaintBounds = std::optional<Bounds>;
 
-  bounds.minX = bearingX;
-  bounds.maxX = bearingX + width;
-  bounds.maxY = bearingY;
-  bounds.minY = bearingY - height;
-  return bounds;
+PaintBounds unionBounds(PaintBounds a, PaintBounds b) {
+  if (!a || !b) {
+    return std::nullopt;
+  }
+  if (a->minX >= a->maxX || a->minY >= a->maxY) {
+    return b;
+  }
+  if (b->minX >= b->maxX || b->minY >= b->maxY) {
+    return a;
+  }
+  return Bounds{std::min(a->minX, b->minX), std::max(a->maxX, b->maxX),
+                std::min(a->minY, b->minY), std::max(a->maxY, b->maxY)};
+}
+
+PaintBounds compositeBounds(FT_Composite_Mode mode, PaintBounds src,
+                            PaintBounds dst) {
+  switch (mode) {
+    case FT_COLR_COMPOSITE_CLEAR:
+      return Bounds{};
+    case FT_COLR_COMPOSITE_SRC:
+    case FT_COLR_COMPOSITE_SRC_OUT:
+      return src;
+    case FT_COLR_COMPOSITE_DEST:
+    case FT_COLR_COMPOSITE_DEST_OUT:
+      return dst;
+    case FT_COLR_COMPOSITE_SRC_IN:
+    case FT_COLR_COMPOSITE_DEST_IN:
+      if (!src) {
+        return dst;
+      }
+      if (!dst) {
+        return src;
+      }
+      return Bounds{
+          std::max(src->minX, dst->minX), std::min(src->maxX, dst->maxX),
+          std::max(src->minY, dst->minY), std::min(src->maxY, dst->maxY)};
+    default:
+      return unionBounds(src, dst);
+  }
 }
 
 [[nodiscard]] const char *paintFormatName(FT_PaintFormat format) {
@@ -772,42 +799,73 @@ private:
   FT_Vector m_vector;
 };
 
+class PaintPathScope {
+public:
+  PaintPathScope(std::vector<const FT_Byte *> &path,
+                 const FT_OpaquePaint &paint)
+      : m_path(path) {
+    if (std::find(path.begin(), path.end(), paint.p) != path.end()) {
+      throw std::runtime_error("Cyclic COLRv1 paint graph");
+    }
+    path.push_back(paint.p);
+  }
+  ~PaintPathScope() { m_path.pop_back(); }
+
+private:
+  std::vector<const FT_Byte *> &m_path;
+};
+
 class ColrV1Renderer {
 public:
   ColrV1Renderer(FT_Face face, const ColorPalette &palette,
-                 const Bounds &bounds, int advance, int bearingX, int bearingY,
                  const ColrV1RenderOptions &options, ColrV1RenderStats *stats)
-      : m_face(face), m_palette(palette), m_bounds(bounds), m_advance(advance),
-        m_bearingX(bearingX), m_bearingY(bearingY), m_options(options),
-        m_stats(stats) {
-    if (m_face->size != nullptr && m_face->units_per_EM > 0) {
-      m_fontScaleX = fixed16Dot16ToFloat(m_face->size->metrics.x_scale);
-      m_fontScaleY = fixed16Dot16ToFloat(m_face->size->metrics.y_scale);
+      : m_face(face), m_palette(palette), m_options(options), m_stats(stats) {
+    m_fontScaleX = fixed16Dot16ToFloat(face->size->metrics.x_scale) / 64.0F;
+    m_fontScaleY = fixed16Dot16ToFloat(face->size->metrics.y_scale) / 64.0F;
+  }
+
+  GlyphSurface render(FT_UInt glyphId, const FT_OpaquePaint &opaque,
+                      int advance) {
+    FT_ClipBox clip{};
+    const auto bounds = FT_Get_Color_Glyph_ClipBox(m_face, glyphId, &clip)
+                            ? PaintBounds{clipBounds(clip)}
+                            : graphBounds(opaque, identityTransform());
+    if (!bounds) {
+      throw std::runtime_error("Unbounded COLRv1 paint graph");
     }
-    m_width = std::max(bounds.maxX - bounds.minX, 1);
-    m_height = std::max(bounds.maxY - bounds.minY, 1);
-    m_originY = bounds.maxY;
+    m_bounds = *bounds;
+    const auto width =
+        std::max<std::int64_t>(std::int64_t{m_bounds.maxX} - m_bounds.minX, 1);
+    const auto height =
+        std::max<std::int64_t>(std::int64_t{m_bounds.maxY} - m_bounds.minY, 1);
+    if (width > std::numeric_limits<int>::max() / height) {
+      throw std::runtime_error("COLRv1 bitmap exceeds addressable pixel count");
+    }
+    m_width = static_cast<int>(width);
+    m_height = static_cast<int>(height);
+
     m_target.resize(m_width, m_height);
     m_target.clear(0U, 0U, 0U, 0U);
     m_clipMask = makeFullMask(m_width, m_height, 255U);
     m_transformStack.push_back(identityTransform());
     m_currentTargetPtr = &m_target;
-  }
 
-  GlyphSurface render(const FT_OpaquePaint &opaque) {
     log("render begin");
-    paint(opaque);
+    if (m_bounds.maxX > m_bounds.minX && m_bounds.maxY > m_bounds.minY) {
+      paint(opaque);
+    }
     log("render end");
     GlyphSurface surface;
     surface.m_image = std::move(m_target);
-    surface.m_bearingX = m_bearingX;
-    surface.m_bearingY = m_bearingY;
-    surface.m_advance = m_advance;
+    surface.m_bearingX = m_bounds.minX;
+    surface.m_bearingY = m_bounds.maxY;
+    surface.m_advance = advance;
     return surface;
   }
 
 private:
   void paint(const FT_OpaquePaint &opaque) {
+    PaintPathScope path(m_paintPath, opaque);
     FT_COLR_Paint paint{};
     if (!FT_Get_Paint(m_face, opaque, &paint)) {
       throw std::runtime_error("COLRv1ペイントの取得に失敗しました");
@@ -828,20 +886,16 @@ private:
         paintColrGlyph(paint.u.colr_glyph);
         break;
       case FT_COLR_PAINTFORMAT_TRANSFORM:
-        paintTransform(paint.u.transform);
-        break;
       case FT_COLR_PAINTFORMAT_TRANSLATE:
-        paintTranslate(paint.u.translate);
-        break;
       case FT_COLR_PAINTFORMAT_SCALE:
-        paintScale(paint.u.scale);
-        break;
       case FT_COLR_PAINTFORMAT_ROTATE:
-        paintRotate(paint.u.rotate);
+      case FT_COLR_PAINTFORMAT_SKEW: {
+        const auto [child, transform] = childTransform(paint);
+        pushTransform(transform);
+        this->paint(child);
+        popTransform();
         break;
-      case FT_COLR_PAINTFORMAT_SKEW:
-        paintSkew(paint.u.skew);
-        break;
+      }
       case FT_COLR_PAINTFORMAT_COMPOSITE:
         paintComposite(paint.u.composite);
         break;
@@ -888,67 +942,146 @@ private:
       throw std::runtime_error("COLRv1グリフの再帰が深すぎます");
     }
     logValue("paint colr glyph", static_cast<unsigned int>(glyph.glyphID));
-    FT_OpaquePaint child{};
-    if (!FT_Get_Color_Glyph_Paint(m_face, glyph.glyphID,
-                                  FT_COLOR_NO_ROOT_TRANSFORM, &child)) {
-      throw std::runtime_error("COLRv1子グリフの取得に失敗しました");
+    FT_ClipBox clip{};
+    const bool clipped =
+        transformedClipBox(glyph.glyphID, m_transformStack.back(), clip);
+    if (clipped) {
+      pushClipMask(clipBoxMask(clip));
     }
     ++m_recursionDepth;
-    paint(child);
+    paint(rootPaint(glyph.glyphID));
+    if (clipped) {
+      popClipMask();
+    }
     --m_recursionDepth;
   }
 
-  void paintTransform(const FT_PaintTransform &transform) {
-    const AffineTransform matrix = {
-        fixed16Dot16ToFloat(transform.affine.xx),
-        fixed16Dot16ToFloat(transform.affine.xy) * transformScaleXOverY(),
-        fixed16Dot16ToFloat(transform.affine.yx) * transformScaleYOverX(),
-        fixed16Dot16ToFloat(transform.affine.yy),
-        affineTranslateX(transform.affine.dx),
-        affineTranslateY(transform.affine.dy),
-    };
-    pushTransform(matrix);
-    paint(transform.paint);
-    popTransform();
+  // Convert all five transform forms from design space to the same pixel space.
+  std::pair<FT_OpaquePaint, AffineTransform>
+  childTransform(const FT_COLR_Paint &paint) const {
+    FT_OpaquePaint child{};
+    AffineTransform matrix;
+    switch (paint.format) {
+      case FT_COLR_PAINTFORMAT_TRANSFORM: {
+        const auto &t = paint.u.transform;
+        child = t.paint;
+        matrix = {
+            fixed16Dot16ToFloat(t.affine.xx), fixed16Dot16ToFloat(t.affine.xy),
+            fixed16Dot16ToFloat(t.affine.yx), fixed16Dot16ToFloat(t.affine.yy),
+            fixed16Dot16ToFloat(t.affine.dx), fixed16Dot16ToFloat(t.affine.dy)};
+        break;
+      }
+      case FT_COLR_PAINTFORMAT_TRANSLATE: {
+        const auto &t = paint.u.translate;
+        child = t.paint;
+        matrix = translateTransform(fixed16Dot16ToFloat(t.dx),
+                                    fixed16Dot16ToFloat(t.dy));
+        break;
+      }
+      case FT_COLR_PAINTFORMAT_SCALE: {
+        const auto &t = paint.u.scale;
+        child = t.paint;
+        matrix = scaleTransform(
+            fixed16Dot16ToFloat(t.scale_x), fixed16Dot16ToFloat(t.scale_y),
+            fixed16Dot16ToFloat(t.center_x), fixed16Dot16ToFloat(t.center_y));
+        break;
+      }
+      case FT_COLR_PAINTFORMAT_ROTATE: {
+        const auto &t = paint.u.rotate;
+        child = t.paint;
+        matrix = rotateTransform(fixed16Dot16ToFloat(t.angle) * kPi,
+                                 fixed16Dot16ToFloat(t.center_x),
+                                 fixed16Dot16ToFloat(t.center_y));
+        break;
+      }
+      case FT_COLR_PAINTFORMAT_SKEW: {
+        const auto &t = paint.u.skew;
+        child = t.paint;
+        matrix = skewTransform(fixed16Dot16ToFloat(t.x_skew_angle) * kPi,
+                               fixed16Dot16ToFloat(t.y_skew_angle) * kPi,
+                               fixed16Dot16ToFloat(t.center_x),
+                               fixed16Dot16ToFloat(t.center_y));
+        break;
+      }
+      default:
+        throw std::runtime_error("Expected COLRv1 transform");
+    }
+    matrix.xy *= m_fontScaleX / m_fontScaleY;
+    matrix.yx *= m_fontScaleY / m_fontScaleX;
+    matrix.dx *= m_fontScaleX;
+    matrix.dy *= m_fontScaleY;
+    return {child, matrix};
   }
 
-  void paintTranslate(const FT_PaintTranslate &translate) {
-    const AffineTransform transform = translateTransform(
-        fixedCoordX(translate.dx), fixedCoordY(translate.dy));
-    pushTransform(transform);
-    paint(translate.paint);
-    popTransform();
+  PaintBounds graphBounds(const FT_OpaquePaint &opaque,
+                          const AffineTransform &transform) {
+    PaintPathScope path(m_paintPath, opaque);
+    FT_COLR_Paint paint{};
+    if (!FT_Get_Paint(m_face, opaque, &paint)) {
+      throw std::runtime_error("Invalid COLRv1 paint");
+    }
+    switch (paint.format) {
+      case FT_COLR_PAINTFORMAT_GLYPH: {
+        FaceTransformGuard guard(m_face, toFTMatrix(transform),
+                                 toFTVector(transform));
+        if (FT_Load_Glyph(m_face, paint.u.glyph.glyphID,
+                          FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP) != 0) {
+          throw std::runtime_error("Cannot measure COLRv1 glyph outline");
+        }
+        FT_BBox box{};
+        FT_Outline_Get_CBox(&m_face->glyph->outline, &box);
+        return Bounds{floorFrom26Dot6(box.xMin), ceilFrom26Dot6(box.xMax),
+                      floorFrom26Dot6(box.yMin), ceilFrom26Dot6(box.yMax)};
+      }
+      case FT_COLR_PAINTFORMAT_COLR_GLYPH: {
+        const FT_UInt id = paint.u.colr_glyph.glyphID;
+        FT_ClipBox clip{};
+        if (transformedClipBox(id, transform, clip)) {
+          return clipBounds(clip);
+        }
+        return graphBounds(rootPaint(id), transform);
+      }
+      case FT_COLR_PAINTFORMAT_COLR_LAYERS: {
+        PaintBounds bounds = Bounds{};
+        auto iterator = paint.u.colr_layers.layer_iterator;
+        FT_OpaquePaint layer{};
+        while (bounds && FT_Get_Paint_Layers(m_face, &iterator, &layer)) {
+          bounds = unionBounds(bounds, graphBounds(layer, transform));
+        }
+        return bounds;
+      }
+      case FT_COLR_PAINTFORMAT_COMPOSITE: {
+        const auto &c = paint.u.composite;
+        return compositeBounds(c.composite_mode,
+                               graphBounds(c.source_paint, transform),
+                               graphBounds(c.backdrop_paint, transform));
+      }
+      case FT_COLR_PAINTFORMAT_SOLID:
+      case FT_COLR_PAINTFORMAT_LINEAR_GRADIENT:
+      case FT_COLR_PAINTFORMAT_RADIAL_GRADIENT:
+      case FT_COLR_PAINTFORMAT_SWEEP_GRADIENT:
+        return std::nullopt;
+      default: {
+        const auto [child, matrix] = childTransform(paint);
+        return graphBounds(child, compose(transform, matrix));
+      }
+    }
   }
 
-  void paintScale(const FT_PaintScale &scale) {
-    const AffineTransform transform = scaleTransform(
-        fixed16Dot16ToFloat(scale.scale_x), fixed16Dot16ToFloat(scale.scale_y),
-        fixedCoordX(scale.center_x), fixedCoordY(scale.center_y));
-    pushTransform(transform);
-    paint(scale.paint);
-    popTransform();
+  FT_OpaquePaint rootPaint(FT_UInt id) const {
+    FT_OpaquePaint child{};
+    if (!FT_Get_Color_Glyph_Paint(m_face, id, FT_COLOR_NO_ROOT_TRANSFORM,
+                                  &child)) {
+      throw std::runtime_error("Missing referenced COLRv1 glyph");
+    }
+    return child;
   }
 
-  void paintRotate(const FT_PaintRotate &rotate) {
-    const float angleDegrees = fixed16Dot16ToFloat(rotate.angle) * 180.0F;
-    const float angleRadians = angleDegrees * (kPi / 180.0F);
-    const AffineTransform transform =
-        rotateTransform(angleRadians, fixedCoordX(rotate.center_x),
-                        fixedCoordY(rotate.center_y));
-    pushTransform(transform);
-    paint(rotate.paint);
-    popTransform();
-  }
-
-  void paintSkew(const FT_PaintSkew &skew) {
-    const float xAngleDegrees = fixed16Dot16ToFloat(skew.x_skew_angle) * 180.0F;
-    const float yAngleDegrees = fixed16Dot16ToFloat(skew.y_skew_angle) * 180.0F;
-    const AffineTransform transform = skewTransform(
-        xAngleDegrees * (kPi / 180.0F), yAngleDegrees * (kPi / 180.0F),
-        fixedCoordX(skew.center_x), fixedCoordY(skew.center_y));
-    pushTransform(transform);
-    paint(skew.paint);
-    popTransform();
+  bool transformedClipBox(FT_UInt id, const AffineTransform &transform,
+                          FT_ClipBox &box) const {
+    FaceTransformGuard guard(m_face, toFTMatrix(transform),
+                             toFTVector(transform));
+    return FT_Get_Color_Glyph_ClipBox(m_face, id, &box) != 0;
   }
 
   void paintComposite(const FT_PaintComposite &composite) {
@@ -971,7 +1104,7 @@ private:
     if (stops.empty()) {
       return;
     }
-    const AffineTransform inverse = invert(m_transformStack.back());
+    const AffineTransform inverse = deviceToDesign();
     const Vec2 p0 = fixedVec(gradient.p0);
     const Vec2 p1 = fixedVec(gradient.p1);
     const Vec2 p2 = fixedVec(gradient.p2);
@@ -1008,11 +1141,11 @@ private:
     if (stops.empty()) {
       return;
     }
-    const AffineTransform inverse = invert(m_transformStack.back());
+    const AffineTransform inverse = deviceToDesign();
     const Vec2 c0 = fixedVec(gradient.c0);
     const Vec2 c1 = fixedVec(gradient.c1);
-    const float r0 = fixedCoordX(static_cast<FT_Fixed>(gradient.r0));
-    const float r1 = fixedCoordX(static_cast<FT_Fixed>(gradient.r1));
+    const float r0 = fixed16Dot16ToFloat(gradient.r0);
+    const float r1 = fixed16Dot16ToFloat(gradient.r1);
     for (int y = 0; y < m_height; ++y) {
       for (int x = 0; x < m_width; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
@@ -1023,9 +1156,12 @@ private:
         }
         const Vec2 devicePoint = pixelToDevice(x, y, m_bounds);
         const Vec2 localPoint = apply(inverse, devicePoint);
-        const float position = solveRadialParameter(localPoint, c0, c1, r0, r1);
+        const auto position = solveRadialParameter(localPoint, c0, c1, r0, r1);
+        if (!position) {
+          continue;
+        }
         const auto color =
-            sampleColorLine(position, stops, gradient.colorline.extend);
+            sampleColorLine(*position, stops, gradient.colorline.extend);
         accumulateColor(idx, coverage, color);
       }
     }
@@ -1038,19 +1174,16 @@ private:
     if (stops.empty()) {
       return;
     }
-    const AffineTransform inverse = invert(m_transformStack.back());
+    const AffineTransform inverse = deviceToDesign();
     const Vec2 center = fixedVec(gradient.center);
-    float startAngle = fixed16Dot16ToFloat(gradient.start_angle) * kPi;
-    float endAngle = fixed16Dot16ToFloat(gradient.end_angle) * kPi;
-    startAngle = normalizeAngle(startAngle);
-    endAngle = normalizeAngle(endAngle);
-    float span = endAngle - startAngle;
-    if (span <= 0.0F) {
-      span += 2.0F * kPi;
+    // FreeType exposes the stored (angle / 180 - 1) value.
+    const float startAngle =
+        (fixed16Dot16ToFloat(gradient.start_angle) + 1.0F) * kPi;
+    const float span =
+        fixed16Dot16ToFloat(gradient.end_angle - gradient.start_angle) * kPi;
+    if (span == 0.0F && gradient.colorline.extend != FT_COLR_PAINT_EXTEND_PAD) {
+      return;
     }
-    const float minOffset = stops.front().offset;
-    const float maxOffset = stops.back().offset;
-    const float length = maxOffset - minOffset;
     for (int y = 0; y < m_height; ++y) {
       for (int x = 0; x < m_width; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
@@ -1063,24 +1196,12 @@ private:
         const Vec2 localPoint = apply(inverse, devicePoint);
         const float dx = localPoint.x - center.x;
         const float dy = localPoint.y - center.y;
-        if (std::fabs(dx) <= 1e-6F && std::fabs(dy) <= 1e-6F) {
-          accumulateColor(idx, coverage, stops.front().color);
-          continue;
-        }
-        const float angle = normalizeAngle(std::atan2(-dx, dy));
-        float relative = angle - startAngle;
-        if (relative < 0.0F) {
-          relative += 2.0F * kPi;
-        }
-        float position;
-        if (length > 1e-6F) {
-          const float normalized = relative / span;
-          position = minOffset + normalized * length;
-        } else {
-          position = minOffset;
-        }
+        const float angle = normalizeAngle(std::atan2(dy, dx));
         const auto color =
-            sampleColorLine(position, stops, gradient.colorline.extend);
+            span == 0.0F ? (angle < startAngle ? stops.front().color
+                                               : stops.back().color)
+                         : sampleColorLine((angle - startAngle) / span, stops,
+                                           gradient.colorline.extend);
         accumulateColor(idx, coverage, color);
       }
     }
@@ -1195,6 +1316,36 @@ private:
 
   void popGlyphClip() { popClipMask(); }
 
+  AlphaMask clipBoxMask(const FT_ClipBox &box) const {
+    FT_Vector points[] = {box.bottom_left, box.top_left, box.top_right,
+                          box.bottom_right};
+    for (auto &p : points) {
+      p.x -= static_cast<FT_Pos>(m_bounds.minX) * 64;
+      p.y -= static_cast<FT_Pos>(m_bounds.maxY - m_height) * 64;
+    }
+    std::remove_pointer_t<decltype(FT_Outline::tags)> tags[4] = {
+        FT_CURVE_TAG_ON, FT_CURVE_TAG_ON, FT_CURVE_TAG_ON, FT_CURVE_TAG_ON};
+    std::remove_pointer_t<decltype(FT_Outline::contours)> end = 3;
+    FT_Outline outline{};
+    outline.n_contours = 1;
+    outline.n_points = 4;
+    outline.points = points;
+    outline.tags = tags;
+    outline.contours = &end;
+    auto mask = makeFullMask(m_width, m_height, 0);
+    FT_Bitmap bitmap{};
+    bitmap.rows = m_height;
+    bitmap.width = m_width;
+    bitmap.pitch = m_width;
+    bitmap.buffer = mask.data.data();
+    bitmap.num_grays = 256;
+    bitmap.pixel_mode = FT_PIXEL_MODE_GRAY;
+    if (FT_Outline_Get_Bitmap(m_face->glyph->library, &outline, &bitmap) != 0) {
+      throw std::runtime_error("Cannot rasterize COLRv1 clip box");
+    }
+    return mask;
+  }
+
   AlphaMask rasterizeGlyphMask(FT_UInt glyphId) {
     AlphaMask mask = makeFullMask(m_width, m_height, 0U);
     const AffineTransform &transform = m_transformStack.back();
@@ -1214,7 +1365,7 @@ private:
     const FT_GlyphSlot slot = m_face->glyph;
     const FT_Bitmap &bitmap = slot->bitmap;
     const int destX = slot->bitmap_left - m_bounds.minX;
-    const int destY = m_originY - slot->bitmap_top;
+    const int destY = m_bounds.maxY - slot->bitmap_top;
     for (int y = 0; y < static_cast<int>(bitmap.rows); ++y) {
       const int targetY = destY + y;
       if (targetY < 0 || targetY >= m_height) {
@@ -1323,81 +1474,31 @@ private:
     }
   }
 
-  [[nodiscard]] float fixedCoordX(FT_Fixed value) const {
-    return fixed16Dot16ToFloat(value) * m_fontScaleX;
+  [[nodiscard]] AffineTransform deviceToDesign() const {
+    // The transform stack maps sized outline coordinates to device pixels.
+    const auto fromDevice = invert(m_transformStack.back());
+    return compose(
+        scaleTransform(1.0F / m_fontScaleX, 1.0F / m_fontScaleY, 0, 0),
+        fromDevice);
   }
 
-  [[nodiscard]] float fixedCoordY(FT_Fixed value) const {
-    return fixed16Dot16ToFloat(value) * m_fontScaleY;
-  }
-
-  [[nodiscard]] Vec2 fixedVec(const FT_Vector &vector) const {
-    return {fixedCoordX(static_cast<FT_Fixed>(vector.x)),
-            fixedCoordY(static_cast<FT_Fixed>(vector.y))};
-  }
-
-  [[nodiscard]] float affineTranslateX(FT_Fixed value) const {
-    return fixed16Dot16ToFloat(value) / 64.0F * m_fontScaleX;
-  }
-
-  [[nodiscard]] float affineTranslateY(FT_Fixed value) const {
-    return fixed16Dot16ToFloat(value) / 64.0F * m_fontScaleY;
-  }
-
-  [[nodiscard]] float transformScaleXOverY() const {
-    if (std::fabs(m_fontScaleY) <= 1e-6F) {
-      return 1.0F;
-    }
-    return m_fontScaleX / m_fontScaleY;
-  }
-
-  [[nodiscard]] float transformScaleYOverX() const {
-    if (std::fabs(m_fontScaleX) <= 1e-6F) {
-      return 1.0F;
-    }
-    return m_fontScaleY / m_fontScaleX;
+  [[nodiscard]] static Vec2 fixedVec(const FT_Vector &vector) {
+    return {fixed16Dot16ToFloat(vector.x), fixed16Dot16ToFloat(vector.y)};
   }
 
   void accumulateColor(std::size_t pixelIndex, float coverage,
                        const std::array<uint8_t, 4> &color) {
-    if (coverage <= 0.0F) {
-      return;
-    }
-    auto &dst = currentTarget().rgba();
-    const std::size_t base = pixelIndex * 4U;
-    const float srcAlpha = static_cast<float>(color[3]) / 255.0F * coverage;
-    if (srcAlpha <= 0.0F) {
-      return;
-    }
-    const float dstAlpha = static_cast<float>(dst[base + 3]) / 255.0F;
-    const float outAlpha = srcAlpha + dstAlpha * (1.0F - srcAlpha);
-    if (outAlpha <= 0.0F) {
-      dst[base + 0] = dst[base + 1] = dst[base + 2] = dst[base + 3] = 0U;
-      return;
-    }
-    for (int c = 0; c < 3; ++c) {
-      const float srcColor = static_cast<float>(color[c]) / 255.0F;
-      const float dstColor = static_cast<float>(dst[base + c]) / 255.0F;
-      const float outColor =
-          (srcColor * srcAlpha + dstColor * dstAlpha * (1.0F - srcAlpha)) /
-          outAlpha;
-      dst[base + c] = static_cast<uint8_t>(
-          std::clamp(outColor, 0.0F, 1.0F) * 255.0F + 0.5F);
-    }
-    dst[base + 3] =
-        static_cast<uint8_t>(std::clamp(outAlpha, 0.0F, 1.0F) * 255.0F + 0.5F);
+    doku::text::detail::sourceOver(currentTarget().rgba().data() +
+                                       pixelIndex * 4U,
+                                   color.data(), coverage);
   }
 
   FT_Face m_face = nullptr;
   const ColorPalette &m_palette;
   Bounds m_bounds{};
-  int m_advance = 0;
-  int m_bearingX = 0;
-  int m_bearingY = 0;
 
   int m_width = 0;
   int m_height = 0;
-  int m_originY = 0;
   int m_recursionDepth = 0;
   int m_traceDepth = 0;
   float m_fontScaleX = 1.0F;
@@ -1406,6 +1507,7 @@ private:
   Bitmap m_target;
   AlphaMask m_clipMask;
   std::vector<AlphaMask> m_clipStack;
+  std::vector<const FT_Byte *> m_paintPath;
   std::vector<AffineTransform> m_transformStack;
   std::vector<std::unique_ptr<Bitmap>> m_groupStack;
   std::vector<Bitmap *> m_targetStack;
@@ -1436,14 +1538,9 @@ GlyphSurface renderColrV1Glyph(FT_Face face, std::uint32_t glyphId,
   const FT_GlyphSlot slot = face->glyph;
   const int advance = roundFrom26Dot6(slot->advance.x);
 
-  const Bounds bounds = computeBounds(face, glyphId);
-  const int bearingX = bounds.minX;
-  const int bearingY = bounds.maxY;
-
   if (stats != nullptr) {
     *stats = {};
   }
-  ColrV1Renderer renderer(face, palette, bounds, advance, bearingX, bearingY,
-                          options, stats);
-  return renderer.render(opaque);
+  ColrV1Renderer renderer(face, palette, options, stats);
+  return renderer.render(glyphId, opaque, advance);
 }

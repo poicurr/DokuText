@@ -54,9 +54,8 @@ void accumulateColrV1Stats(ColrV1RenderStats &dst,
 [[nodiscard]] ColorPalette loadPalette(FT_Face face, hb_face_t *hbFace,
                                        unsigned int paletteIndex) {
   ColorPalette palette;
-  unsigned int colorCount = 0U;
-  hb_ot_color_palette_get_colors(hbFace, paletteIndex, 0U, &colorCount,
-                                 nullptr);
+  unsigned int colorCount = hb_ot_color_palette_get_colors(
+      hbFace, paletteIndex, 0U, nullptr, nullptr);
   if (colorCount > 0U) {
     std::vector<hb_color_t> hbColors(colorCount);
     hb_ot_color_palette_get_colors(hbFace, paletteIndex, 0U, &colorCount,
@@ -481,10 +480,15 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster) {
       switch (bitmap.pixel_mode) {
         case FT_PIXEL_MODE_BGRA: {
           const std::size_t srcIndex = static_cast<std::size_t>(x) * 4U;
-          rgba[pixelIndex + 0U] = srcRow[srcIndex + 2U];
-          rgba[pixelIndex + 1U] = srcRow[srcIndex + 1U];
-          rgba[pixelIndex + 2U] = srcRow[srcIndex + 0U];
-          rgba[pixelIndex + 3U] = srcRow[srcIndex + 3U];
+          const unsigned int alpha = srcRow[srcIndex + 3U];
+          for (unsigned int c = 0; c < 3; ++c) {
+            const unsigned int premul = srcRow[srcIndex + 2U - c];
+            rgba[pixelIndex + c] = static_cast<uint8_t>(
+                alpha == 0
+                    ? 0
+                    : std::min(255U, (premul * 255U + alpha / 2U) / alpha));
+          }
+          rgba[pixelIndex + 3U] = static_cast<uint8_t>(alpha);
           break;
         }
         case FT_PIXEL_MODE_GRAY: {
@@ -536,37 +540,25 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster) {
 [[nodiscard]] GlyphSurface
 renderSingleGlyph(FontContext &font, hb_codepoint_t glyphId,
                   unsigned int paletteIndex, const ColrV1RenderOptions &options,
-                  ColrV1RenderStats *stats) {
+                  ColrV1RenderStats *stats,
+                  const std::optional<ForegroundColor> &foreground) {
   FT_Face face = font.m_face.get();
   hb_face_t *hbFace = font.m_hbFace.get();
-  unsigned int layerCount = 0;
-  hb_ot_color_glyph_get_layers(hbFace, glyphId, 0, &layerCount, nullptr);
-  if (layerCount == 0 && FT_HAS_COLOR(face)) {
-    FT_LayerIterator iterator;
-    iterator.p = nullptr;
-    FT_UInt layerGlyph = 0;
-    FT_UInt layerColor = 0;
-    while (FT_Get_Color_Glyph_Layer(face, glyphId, &layerGlyph, &layerColor,
-                                    &iterator)) {
-      ++layerCount;
-    }
-  }
-  const bool glyphHasV1 = hasColrV1RootPaint(font, glyphId);
-  const unsigned int effectivePaletteIndex =
-      clampPaletteIndex(hbFace, paletteIndex);
-  ColorPalette palette = loadPalette(face, hbFace, effectivePaletteIndex);
-  if (layerCount > 0) {
-    if (stats != nullptr) {
-      *stats = {};
-    }
-    return renderColrV0Glyph(face, hbFace, glyphId, palette);
-  }
-  if (glyphHasV1) {
-    return renderColrV1Glyph(face, static_cast<std::uint32_t>(glyphId), palette,
-                             options, stats);
-  }
   if (stats != nullptr) {
     *stats = {};
+  }
+  const bool hasV1 = hasColrV1RootPaint(font, glyphId);
+  if (hasV1 ||
+      hb_ot_color_glyph_get_layers(hbFace, glyphId, 0, nullptr, nullptr) > 0) {
+    ColorPalette palette =
+        loadPalette(face, hbFace, clampPaletteIndex(hbFace, paletteIndex));
+    if (foreground) {
+      palette.m_foregroundColor = *foreground;
+    }
+    if (hasV1) {
+      return renderColrV1Glyph(face, glyphId, palette, options, stats);
+    }
+    return renderColrV0Glyph(face, hbFace, glyphId, palette);
   }
   if (FT_HAS_COLOR(face)) {
     try {
@@ -585,7 +577,8 @@ renderSingleGlyph(FontContext &font, hb_codepoint_t glyphId,
 renderGlyphCluster(FontContext &font, const TextCluster &cluster,
                    const std::vector<ShapedGlyph> &shapedGlyphs,
                    unsigned int paletteIndex, GlyphRenderCache &glyphCache,
-                   CacheStats &cacheStats, const ColrV1RenderOptions &options) {
+                   CacheStats &cacheStats, const ColrV1RenderOptions &options,
+                   const std::optional<ForegroundColor> &foreground) {
   if (shapedGlyphs.empty()) {
     throw std::runtime_error("Shaping result for the cluster is empty");
   }
@@ -609,15 +602,17 @@ renderGlyphCluster(FontContext &font, const TextCluster &cluster,
   int maxY = 0;
 
   for (const ShapedGlyph &glyph : shapedGlyphs) {
-    const GlyphCacheKey cacheKey{&font, glyph.m_glyphId, paletteIndex};
+    const GlyphCacheKey cacheKey{&font, glyph.m_glyphId, paletteIndex,
+                                 foreground};
     auto cacheIt = glyphCache.find(cacheKey);
     if (cacheIt == glyphCache.end()) {
       ++cacheStats.m_glyphMisses;
       CachedGlyphRender cachedGlyph;
       ColrV1RenderStats glyphStats;
       try {
-        cachedGlyph.m_surface = renderSingleGlyph(
-            font, glyph.m_glyphId, paletteIndex, options, &glyphStats);
+        cachedGlyph.m_surface =
+            renderSingleGlyph(font, glyph.m_glyphId, paletteIndex, options,
+                              &glyphStats, foreground);
       } catch (const std::exception &ex) {
         throw std::runtime_error(
             "glyph render failure glyph=" + std::to_string(glyph.m_glyphId) +
@@ -697,7 +692,7 @@ renderGlyphCluster(FontContext &font, const TextCluster &cluster,
                    CacheStats &cacheStats, const ColrV1RenderOptions &options) {
   const std::vector<ShapedGlyph> shapedGlyphs = shapeTextCluster(font, cluster);
   return renderGlyphCluster(font, cluster, shapedGlyphs, paletteIndex,
-                            glyphCache, cacheStats, options);
+                            glyphCache, cacheStats, options, {});
 }
 
 [[nodiscard]] bool
@@ -797,11 +792,19 @@ buildLineMetrics(const std::vector<RasterizedGlyph> &glyphs,
 
 [[nodiscard]] bool glyphUsesColorRendering(FontContext &font,
                                            hb_codepoint_t glyphId) {
-  unsigned int layerCount = 0;
-  hb_ot_color_glyph_get_layers(font.m_hbFace.get(), glyphId, 0, &layerCount,
-                               nullptr);
-  return layerCount > 0 || hasColrV1RootPaint(font, glyphId) ||
-         FT_HAS_COLOR(font.m_face.get());
+  hb_face_t *hbFace = font.m_hbFace.get();
+  if (hasColrV1RootPaint(font, glyphId) ||
+      hb_ot_color_glyph_get_layers(hbFace, glyphId, 0, nullptr, nullptr) > 0) {
+    return true;
+  }
+  FT_Face face = font.m_face.get();
+  if ((!FT_HAS_FIXED_SIZES(face) && !FT_HAS_SVG(face)) || !FT_HAS_COLOR(face) ||
+      FT_Load_Glyph(face, glyphId, FT_LOAD_COLOR | FT_LOAD_DEFAULT) != 0) {
+    return false;
+  }
+  return face->glyph->format == FT_GLYPH_FORMAT_SVG ||
+         (face->glyph->format == FT_GLYPH_FORMAT_BITMAP &&
+          face->glyph->bitmap.pixel_mode == FT_PIXEL_MODE_BGRA);
 }
 
 [[nodiscard]] bool
@@ -852,16 +855,18 @@ clusterUsesColorRendering(FontContext &font,
   return hash;
 }
 
-[[nodiscard]] GlyphHandle
-makeGlyphHandle(std::string_view fontPath, std::uint32_t glyphId,
-                unsigned int pixelSize, unsigned int paletteIndex,
-                std::size_t /* clusterIndex */,
-                std::size_t /* glyphIndexInCluster */, bool isColorGlyph) {
+[[nodiscard]] GlyphHandle makeGlyphHandle(std::string_view fontPath,
+                                          std::uint32_t glyphId,
+                                          const TextLayoutContext &context,
+                                          bool isColorGlyph) {
   std::uint64_t hash = 0;
   hash = fnv1aAppend(hash, fontPath);
   hash = fnv1aAppend(hash, static_cast<std::uint64_t>(glyphId));
-  hash = fnv1aAppend(hash, static_cast<std::uint64_t>(pixelSize));
-  hash = fnv1aAppend(hash, static_cast<std::uint64_t>(paletteIndex));
+  hash = fnv1aAppend(hash, static_cast<std::uint64_t>(context.pixelSize));
+  hash = fnv1aAppend(hash, static_cast<std::uint64_t>(context.paletteIndex));
+  if (context.foregroundColor) {
+    hash = fnv1aAppend(hash, foregroundKey(context.foregroundColor));
+  }
   hash = fnv1aAppend(hash, static_cast<std::uint64_t>(isColorGlyph ? 1U : 0U));
   return GlyphHandle{hash};
 }
@@ -884,9 +889,8 @@ makeGlyphHandle(std::string_view fontPath, std::uint32_t glyphId,
     return {};
   }
   const ShapedGlyphInfo &first = cluster.glyphs.front();
-  const GlyphHandle firstHandle =
-      makeGlyphHandle(cluster.fontPath, first.glyphId, context.pixelSize,
-                      context.paletteIndex, 0U, 0U, first.isColorGlyph);
+  const GlyphHandle firstHandle = makeGlyphHandle(
+      cluster.fontPath, first.glyphId, context, first.isColorGlyph);
   if (cluster.glyphs.size() == 1 && first.xOffset == 0 && first.yOffset == 0) {
     return firstHandle;
   }
@@ -1268,25 +1272,15 @@ buildCaretBoundaries(const TextLineLayout &line) {
 }
 
 [[nodiscard]] TextLayoutContext
-makeTextLayoutContext(const FontFallbackChain &fallbackChain,
-                      FontChainId fontChainId, unsigned int paletteIndex,
-                      unsigned int pixelSize, bool verifyMetrics,
-                      const ParagraphLayoutOptions &paragraphOptions = {}) {
-  TextLayoutContext layoutContext;
-  layoutContext.fallbackChain = fallbackChain;
-  layoutContext.fontChainId = fontChainId;
-  layoutContext.paletteIndex = paletteIndex;
-  layoutContext.pixelSize = pixelSize;
-  layoutContext.verifyMetrics = verifyMetrics;
-  layoutContext.paragraphOptions = paragraphOptions;
-  return layoutContext;
-}
-
-[[nodiscard]] TextLayoutContext
 makeTextLayoutContext(const TextRequest &request) {
-  return makeTextLayoutContext({}, request.fontChainId, request.paletteIndex,
-                               request.pixelSize, request.verifyMetrics,
-                               request.layoutOptions);
+  TextLayoutContext layoutContext;
+  layoutContext.fontChainId = request.fontChainId;
+  layoutContext.paletteIndex = request.paletteIndex;
+  layoutContext.pixelSize = request.pixelSize;
+  layoutContext.verifyMetrics = request.verifyMetrics;
+  layoutContext.paragraphOptions = request.layoutOptions;
+  layoutContext.foregroundColor = request.foregroundColor;
+  return layoutContext;
 }
 
 [[nodiscard]] AtlasBuildResult
@@ -1487,9 +1481,7 @@ public:
         const ShapedGlyph &glyph = cluster.shapedGlyphs[glyphIndex];
         shapedCluster.glyphs.push_back(
             {makeGlyphHandle(cluster.font->m_path, glyph.m_glyphId,
-                             layoutContext.pixelSize,
-                             layoutContext.paletteIndex, clusterIndex,
-                             glyphIndex, cluster.isColorGlyph),
+                             layoutContext, cluster.isColorGlyph),
              glyph.m_glyphId, clusterIndex, glyphIndex, glyph.m_xAdvance,
              glyph.m_yAdvance, glyph.m_xOffset, glyph.m_yOffset,
              cluster.isColorGlyph});
@@ -1571,7 +1563,8 @@ public:
     try {
       rendered = renderGlyphCluster(font, textCluster, shapedGlyphs,
                                     context.paletteIndex, session.glyphCache,
-                                    session.cacheStats, ColrV1RenderOptions{});
+                                    session.cacheStats, ColrV1RenderOptions{},
+                                    context.foregroundColor);
     } catch (const std::exception &exception) {
       diagnostics.push_back(
           {DiagnosticSeverity::Warning, DiagnosticCode::MissingGlyphCluster, 0,
@@ -3397,6 +3390,7 @@ makeAtlasBackedRequest(const TextAtlasOptions &options, std::string text,
   request.text = std::move(text);
   request.fontChainId = options.fontChainId;
   request.paletteIndex = options.paletteIndex;
+  request.foregroundColor = options.foregroundColor;
   request.pixelSize = options.pixelSize;
   request.verifyMetrics = prepareOptions.verifyMetrics;
   request.layoutOptions = prepareOptions.layoutOptions;
@@ -3443,6 +3437,9 @@ computeBakedAtlasRevision(const TextAtlasBakeRequest &request,
       fnv1aAppend(hash, static_cast<std::uint64_t>(request.fontChainId.value));
   hash = fnv1aAppend(hash, static_cast<std::uint64_t>(request.pixelSize));
   hash = fnv1aAppend(hash, static_cast<std::uint64_t>(request.paletteIndex));
+  if (request.foregroundColor) {
+    hash = fnv1aAppend(hash, foregroundKey(request.foregroundColor));
+  }
   hash = fnv1aAppend(
       hash, static_cast<std::uint64_t>(request.atlasContext.pageWidth));
   hash = fnv1aAppend(
@@ -3475,13 +3472,24 @@ computeBakedAtlasRevision(const TextAtlasBakeRequest &request,
   return hash;
 }
 
-void appendBakedAtlasMismatch(std::vector<Diagnostic> &diagnostics,
-                              const std::string &message) {
+template <typename AtlasSettings>
+bool matchesAtlasSettings(const TextRequest &request,
+                          const AtlasSettings &settings, DiagnosticCode code,
+                          std::vector<Diagnostic> &diagnostics) {
+  if (request.fontChainId.value == settings.fontChainId.value &&
+      request.pixelSize == settings.pixelSize &&
+      request.paletteIndex == settings.paletteIndex &&
+      request.foregroundColor == settings.foregroundColor) {
+    return true;
+  }
+
   Diagnostic diagnostic;
   diagnostic.severity = DiagnosticSeverity::Error;
-  diagnostic.code = DiagnosticCode::BakedAtlasMismatch;
-  diagnostic.message = message;
+  diagnostic.code = code;
+  diagnostic.message = "Request must match atlas fontChainId, pixelSize, "
+                       "paletteIndex and foregroundColor";
   diagnostics.push_back(std::move(diagnostic));
+  return false;
 }
 
 void appendBakeBudgetDiagnostic(std::vector<Diagnostic> &diagnostics,
@@ -3975,6 +3983,7 @@ TextSystem::bakeTextAtlas(const TextAtlasBakeRequest &request) const {
   textRequest.text = encodeSeedText(codePoints, request.seedTexts);
   textRequest.fontChainId = request.fontChainId;
   textRequest.paletteIndex = request.paletteIndex;
+  textRequest.foregroundColor = request.foregroundColor;
   textRequest.pixelSize = request.pixelSize;
 
   GlyphAtlasCache cache(request.atlasContext);
@@ -4079,9 +4088,9 @@ TextAtlasAppendPlan TextSystem::buildTextAtlasAppendPlan(
     const TextAtlas &atlas, const TextRequest &request,
     const TextAtlasAppendBudget &budget) const {
   TextAtlasAppendPlan plan;
-  if (request.fontChainId.value != atlas.options().fontChainId.value ||
-      request.pixelSize != atlas.options().pixelSize ||
-      request.paletteIndex != atlas.options().paletteIndex) {
+  if (!matchesAtlasSettings(request, atlas.options(),
+                            DiagnosticCode::CompatibilityConstraintViolation,
+                            plan.diagnostics)) {
     return plan;
   }
 
@@ -4154,6 +4163,12 @@ TextProbeResult TextSystem::probeText(const TextAtlas &atlas,
   TextProbeResult result;
   result.request = request;
   result.requestedCodepointCount = decodeUtf8(request.text).size();
+
+  if (!matchesAtlasSettings(request, atlas.options(),
+                            DiagnosticCode::CompatibilityConstraintViolation,
+                            result.diagnostics)) {
+    return result;
+  }
 
   const TextLayoutContext context = makeTextLayoutContext(request);
   const MultiLineShapeResult shape =
@@ -4254,6 +4269,13 @@ PreparedTextLine
 TextSystem::prepareLine(TextAtlas &atlas, const TextRequest &request,
                         const TextPrepareOptions &options) const {
   PreparedTextLine result;
+  if (!matchesAtlasSettings(request, atlas.options(),
+                            DiagnosticCode::CompatibilityConstraintViolation,
+                            result.diagnostics)) {
+    result.glyphSetRevision = atlas.glyphSetRevision();
+    result.atlasTextureRevision = atlas.atlasTextureRevision();
+    return result;
+  }
   auto &cache = *atlas.cache().m_impl;
   PendingGlyphImages pending;
   result.layout = m_impl->layoutAtlasLine(
@@ -4303,6 +4325,13 @@ PreparedTextParagraph
 TextSystem::prepareText(TextAtlas &atlas, const TextRequest &request,
                         const TextPrepareOptions &options) const {
   PreparedTextParagraph result;
+  if (!matchesAtlasSettings(request, atlas.options(),
+                            DiagnosticCode::CompatibilityConstraintViolation,
+                            result.diagnostics)) {
+    result.glyphSetRevision = atlas.glyphSetRevision();
+    result.atlasTextureRevision = atlas.atlasTextureRevision();
+    return result;
+  }
   auto &cache = *atlas.cache().m_impl;
   PendingGlyphImages pending;
   result.layout = m_impl->layoutAtlasText(
@@ -4338,12 +4367,9 @@ PreparedTextLine TextSystem::layoutTextLine(const BakedTextAtlas &atlas,
                                             const TextRequest &request) const {
   PreparedTextLine result;
   result.bakedAtlasRevision = atlas.revision();
-  if (request.fontChainId.value != atlas.request().fontChainId.value ||
-      request.pixelSize != atlas.request().pixelSize ||
-      request.paletteIndex != atlas.request().paletteIndex) {
-    appendBakedAtlasMismatch(result.diagnostics,
-                             "baked atlas request does not match "
-                             "fontChainId/pixelSize/paletteIndex");
+  if (!matchesAtlasSettings(request, atlas.request(),
+                            DiagnosticCode::BakedAtlasMismatch,
+                            result.diagnostics)) {
     result.missingGlyphs = collectMissingGlyphs(result.diagnostics);
     return result;
   }
@@ -4367,12 +4393,9 @@ TextSystem::layoutTextParagraph(const BakedTextAtlas &atlas,
                                 const TextRequest &request) const {
   PreparedTextParagraph result;
   result.bakedAtlasRevision = atlas.revision();
-  if (request.fontChainId.value != atlas.request().fontChainId.value ||
-      request.pixelSize != atlas.request().pixelSize ||
-      request.paletteIndex != atlas.request().paletteIndex) {
-    appendBakedAtlasMismatch(result.diagnostics,
-                             "baked atlas request does not match "
-                             "fontChainId/pixelSize/paletteIndex");
+  if (!matchesAtlasSettings(request, atlas.request(),
+                            DiagnosticCode::BakedAtlasMismatch,
+                            result.diagnostics)) {
     result.missingGlyphs = collectMissingGlyphs(result.diagnostics);
     return result;
   }

@@ -1,6 +1,6 @@
 #include "Bitmap.hpp"
+#include "ColorMath.hpp"
 
-#include <algorithm>
 #include <stdexcept>
 
 namespace {
@@ -70,18 +70,7 @@ void Bitmap::blit(const Bitmap &source, int offsetX, int offsetY) {
       const auto *srcPixel =
           srcRow + static_cast<std::size_t>(sx) * BYTES_PER_PIXEL;
 
-      const float srcAlpha =
-          static_cast<float>(srcPixel[3]) / static_cast<float>(UINT8_MAX);
-      if (srcAlpha <= 0.0F) {
-        continue;
-      }
-      const float invAlpha = 1.0F - srcAlpha;
-      for (int c = 0; c < 3; ++c) {
-        dstPixel[c] = static_cast<uint8_t>(std::clamp(
-            srcPixel[c] * srcAlpha + dstPixel[c] * invAlpha, 0.0F, 255.0F));
-      }
-      dstPixel[3] = static_cast<uint8_t>(
-          std::clamp(srcPixel[3] + dstPixel[3] * invAlpha, 0.0F, 255.0F));
+      doku::text::detail::sourceOver(dstPixel, srcPixel);
     }
   }
 }

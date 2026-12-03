@@ -119,6 +119,20 @@ Atlas images are 8-bit RGBA, row-major, top-left origin.
 
 `ColorBitmap` pages use straight RGBA and are intended for sRGB color sampling.
 
+COLR layers, solid paints and gradient stops can reference the application's
+foreground color with palette index `0xFFFF`. Set `foregroundColor` on
+`TextRequest` or `TextLayoutContext` to straight 8-bit sRGB RGBA. A COLRv1
+paint or stop multiplies its alpha by the foreground alpha. An omitted color
+uses white for palettes marked usable on dark backgrounds and black otherwise.
+Other palette entries keep their own colors.
+
+`TextAtlasOptions::foregroundColor` applies to dynamic atlas preparation and
+seeding. `TextAtlasBakeRequest::foregroundColor` applies to baked atlas images.
+Explicit requests must match the atlas font chain, pixel size, palette index
+and optional foreground, including whether it is set. A mismatch returns an
+error diagnostic before any glyphs are appended. A low-level `GlyphAtlasCache`
+can hold multiple foreground variants of the same glyph.
+
 ### Coordinates
 
 `pixelRect` and upload dirty rectangles use top-left origin and Y-down pixel coordinates.
@@ -268,6 +282,7 @@ For runtime UI, it is recommended to call with `allowGlyphAppend = false` by def
 - `candidates`: unique missing cluster images identified during shaping
 - `estimatedGlyphCount`, `estimatedColorGlyphCount`, `estimatedUploadBytes`
 - `budgetExceeded`
+- `diagnostics` for requests incompatible with the atlas settings
 
 The count limits are evaluated before rasterization. When either count limit
 rejects a plan, `estimatedUploadBytes` is zero because byte sizing was skipped.

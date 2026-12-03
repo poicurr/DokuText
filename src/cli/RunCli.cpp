@@ -450,20 +450,8 @@ int runCli(const std::vector<std::string> &args) {
           hb_face_get_glyph_count(emojiFont.m_hbFace.get());
       unsigned int listed = 0;
       for (hb_codepoint_t glyphId = 0; glyphId < glyphCountFace; ++glyphId) {
-        unsigned int layerCount = 0;
-        hb_ot_color_glyph_get_layers(emojiFont.m_hbFace.get(), glyphId, 0,
-                                     &layerCount, nullptr);
-        if (layerCount == 0 && FT_HAS_COLOR(emojiFont.m_face.get())) {
-          FT_LayerIterator iterator;
-          iterator.p = nullptr;
-          FT_UInt layerGlyph = 0;
-          FT_UInt layerColor = 0;
-          while (FT_Get_Color_Glyph_Layer(emojiFont.m_face.get(), glyphId,
-                                          &layerGlyph, &layerColor,
-                                          &iterator)) {
-            ++layerCount;
-          }
-        }
+        const unsigned int layerCount = hb_ot_color_glyph_get_layers(
+            emojiFont.m_hbFace.get(), glyphId, 0, nullptr, nullptr);
         const bool glyphHasV1 =
             hasColrV1 && hasColrV1RootPaint(emojiFont, glyphId);
         if (layerCount == 0 && !glyphHasV1) {

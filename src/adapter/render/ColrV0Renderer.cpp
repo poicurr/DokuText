@@ -82,33 +82,11 @@ GlyphSurface renderColrV0Glyph(FT_Face face, hb_face_t *hbFace,
     throw std::runtime_error("COLRv0レイヤーが見つかりません");
   }
 
-  unsigned int layerCount = 0;
-  hb_ot_color_glyph_get_layers(hbFace, glyphId, 0, &layerCount, nullptr);
-
-  std::vector<hb_ot_color_layer_t> layers;
-  if (layerCount > 0) {
-    layers.resize(layerCount);
-    hb_ot_color_glyph_get_layers(hbFace, glyphId, 0, &layerCount,
-                                 layers.data());
-    layers.resize(layerCount);
-  } else {
-    if (!FT_HAS_COLOR(face)) {
-      throw std::runtime_error("指定グリフにCOLRv0レイヤーがありません");
-    }
-    FT_LayerIterator iterator;
-    iterator.p = nullptr;
-    FT_UInt layerGlyph = 0;
-    FT_UInt layerColor = 0;
-    while (FT_Get_Color_Glyph_Layer(face, glyphId, &layerGlyph, &layerColor,
-                                    &iterator)) {
-      hb_ot_color_layer_t record;
-      record.glyph = layerGlyph;
-      record.color_index = layerColor;
-      layers.push_back(record);
-    }
-    layerCount = static_cast<unsigned int>(layers.size());
-  }
-
+  unsigned int layerCount =
+      hb_ot_color_glyph_get_layers(hbFace, glyphId, 0, nullptr, nullptr);
+  std::vector<hb_ot_color_layer_t> layers(layerCount);
+  hb_ot_color_glyph_get_layers(hbFace, glyphId, 0, &layerCount, layers.data());
+  layers.resize(layerCount);
   if (layerCount == 0) {
     throw std::runtime_error("指定グリフにCOLRv0レイヤーがありません");
   }
@@ -118,8 +96,6 @@ GlyphSurface renderColrV0Glyph(FT_Face face, hb_face_t *hbFace,
   }
 
   const FT_GlyphSlot baseSlot = face->glyph;
-  const int bearingX = roundFrom26Dot6(baseSlot->metrics.horiBearingX);
-  const int bearingY = roundFrom26Dot6(baseSlot->metrics.horiBearingY);
   const int advance = roundFrom26Dot6(baseSlot->advance.x);
 
   struct LayerInstance {
@@ -200,8 +176,8 @@ GlyphSurface renderColrV0Glyph(FT_Face face, hb_face_t *hbFace,
 
   GlyphSurface surface;
   surface.m_image = std::move(target);
-  surface.m_bearingX = bearingX;
-  surface.m_bearingY = bearingY;
+  surface.m_bearingX = minX;
+  surface.m_bearingY = maxY;
   surface.m_advance = advance;
   return surface;
 }

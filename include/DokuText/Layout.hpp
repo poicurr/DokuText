@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,6 +64,7 @@ struct TextRequest {
   unsigned int pixelSize = 128;
   bool verifyMetrics = false;
   ParagraphLayoutOptions layoutOptions;
+  std::optional<ForegroundColor> foregroundColor = std::nullopt;
 };
 
 struct FontFallbackChain {
@@ -105,6 +107,7 @@ struct TextLayoutContext {
   unsigned int pixelSize = 128;
   bool verifyMetrics = false;
   ParagraphLayoutOptions paragraphOptions;
+  std::optional<ForegroundColor> foregroundColor = std::nullopt;
 };
 
 struct ShapedGlyphInfo {

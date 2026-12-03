@@ -1,12 +1,16 @@
 // This file is part of the public API.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace doku::text {
+
+// Straight 8-bit sRGB RGBA for COLR palette index 0xFFFF.
+using ForegroundColor = std::array<std::uint8_t, 4>;
 
 // BitmapImage::rgba is always 8-bit RGBA in row-major order.
 // The first texel is the top-left texel of the image.

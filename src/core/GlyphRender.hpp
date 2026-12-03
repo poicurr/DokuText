@@ -7,10 +7,13 @@
 
 #include <hb-ft.h>
 
+#include <DokuText/Types.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -103,17 +106,31 @@ struct GlyphCacheKey {
   hb_codepoint_t m_glyphId = 0;
   unsigned int m_paletteIndex = 0;
 
-  bool operator==(const GlyphCacheKey &other) const {
-    return m_font == other.m_font && m_glyphId == other.m_glyphId &&
-           m_paletteIndex == other.m_paletteIndex;
-  }
+  std::optional<ForegroundColor> m_foregroundColor;
+
+  bool operator==(const GlyphCacheKey &) const = default;
 };
+
+// A leading presence bit distinguishes an explicit transparent black from the
+// default.
+inline std::uint64_t
+foregroundKey(const std::optional<ForegroundColor> &color) {
+  if (!color) {
+    return 0;
+  }
+  std::uint64_t value = 1;
+  for (std::uint8_t channel : *color) {
+    value = (value << 8U) | channel;
+  }
+  return value;
+}
 
 struct GlyphCacheKeyHasher {
   std::size_t operator()(const GlyphCacheKey &key) const {
     return std::hash<const FontContext *>{}(key.m_font) ^
            (static_cast<std::size_t>(key.m_glyphId) << 1U) ^
-           static_cast<std::size_t>(key.m_paletteIndex);
+           static_cast<std::size_t>(key.m_paletteIndex) ^
+           std::hash<std::uint64_t>{}(foregroundKey(key.m_foregroundColor));
   }
 };
 
@@ -159,13 +176,15 @@ clusterText(const std::vector<std::uint32_t> &codePoints);
 [[nodiscard]] GlyphSurface
 renderSingleGlyph(FontContext &font, hb_codepoint_t glyphId,
                   unsigned int paletteIndex, const ColrV1RenderOptions &options,
-                  ColrV1RenderStats *stats = nullptr);
+                  ColrV1RenderStats *stats = nullptr,
+                  const std::optional<ForegroundColor> &foreground = {});
 
 [[nodiscard]] ClusterRenderResult
 renderGlyphCluster(FontContext &font, const TextCluster &cluster,
                    const std::vector<ShapedGlyph> &shapedGlyphs,
                    unsigned int paletteIndex, GlyphRenderCache &glyphCache,
-                   CacheStats &cacheStats, const ColrV1RenderOptions &options);
+                   CacheStats &cacheStats, const ColrV1RenderOptions &options,
+                   const std::optional<ForegroundColor> &foreground);
 
 [[nodiscard]] ClusterRenderResult
 renderGlyphCluster(FontContext &font, const TextCluster &cluster,
