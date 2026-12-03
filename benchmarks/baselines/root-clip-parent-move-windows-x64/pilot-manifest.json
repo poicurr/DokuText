@@ -1,0 +1,96 @@
+{
+  "frozen_utc": "2026-12-03T22:51:06.803498+00:00",
+  "cwd": "C:\\dev\\DokuText",
+  "os": "Windows-10-10.0.26100-SP0",
+  "cpu": "AMD Ryzen 5 3600 6-Core Processor",
+  "logical_cpu_count": 12,
+  "versions": {
+    "A": [
+      "build/root-clip/new-OFF/dokutext/Release/DokuTextRasterBench.exe",
+      "88d6e94163c000214c4f395520f4c3647aaa46bb",
+      "32351a10f6152bc95c486cebe3182fc529b24655605957a83b3951608e80c250"
+    ],
+    "B": [
+      "build/parent-clip/new-OFF/dokutext/Release/DokuTextRasterBench.exe",
+      "ca93f78f76ade8b27b41b183cd1e0f2d8ba8c348",
+      "014f8481ae02241461de9dc4d7c5752c18e02ede7216e766b83381841ec4410f"
+    ]
+  },
+  "cpu_index": 2,
+  "affinity_mask": 4,
+  "priority_class": "NORMAL_PRIORITY_CLASS",
+  "power": {
+    "scheme": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+    "ac_line_status": 1,
+    "processor_min_pct": 100,
+    "processor_max_pct": 100
+  },
+  "sha256": {
+    "tests/fixtures/colr.ttf": "29531ec8a38425d7f5acd7db7d137a36e4fe939b8eea5bd4d1394630f4e1cea8",
+    "fonts/Inter/static/Inter_18pt-Regular.ttf": "3e5f90a0138b38de4cf4d779ad78391974ea1df776b9164842bdcbb60ce383c5",
+    "fonts/Noto_Color_Emoji/NotoColorEmoji-Regular.ttf": "69f216a4ec672bb910d652678301ffe3094c44e5d03276e794ef793d936a1f1d",
+    "build/root-clip/new-OFF/dokutext/Release/DokuTextRasterBench.exe": "32351a10f6152bc95c486cebe3182fc529b24655605957a83b3951608e80c250",
+    "build/root-clip/new-OFF/dokutext/Release/DokuText.lib": "ec95321027994b316263c0ad3449000175c11ac305e16391d6b6ed77ab0abc93",
+    "build/root-clip/new-OFF/dokutext/Release/brotlicommon.dll": "ed7c60feb183b3bd790e9fffc40bda86eb65260a4a5cc2f2ae69d03c24bc82a5",
+    "build/root-clip/new-OFF/dokutext/Release/brotlidec.dll": "c383ecb5d3d2c4be40f064b4746f76d26b4fe799a60e1fbe54ad16f08882d9e4",
+    "build/root-clip/new-OFF/dokutext/Release/bz2.dll": "abded15bdcf62478e0f9bdd50a3ac8bf3f270c62156a1696cc782a114da6c6d1",
+    "build/root-clip/new-OFF/dokutext/Release/freetype.dll": "fbd636e15f304508f268e65b686db194e32fd57c7e4585af72f533e92d1d15a7",
+    "build/root-clip/new-OFF/dokutext/Release/harfbuzz.dll": "4740e64ea0fb5dac74a54324169a0c8937ccc0e8656f951288ace77835dce7df",
+    "build/root-clip/new-OFF/dokutext/Release/libpng16.dll": "17b49d19910e3c1e14c412c73d978343456a47e21832470d35e72d962e90e3a0",
+    "build/root-clip/new-OFF/dokutext/Release/z.dll": "42aed1158af099be286dcd715065349af4884f5a567e0376678b201f4106d3b2",
+    "build/parent-clip/new-OFF/dokutext/Release/DokuTextRasterBench.exe": "014f8481ae02241461de9dc4d7c5752c18e02ede7216e766b83381841ec4410f",
+    "build/parent-clip/new-OFF/dokutext/Release/DokuText.lib": "736a9fdf97b18fb758be684753e925ff22e065da2b92c204d454835731fe9509",
+    "build/parent-clip/new-OFF/dokutext/Release/brotlicommon.dll": "ed7c60feb183b3bd790e9fffc40bda86eb65260a4a5cc2f2ae69d03c24bc82a5",
+    "build/parent-clip/new-OFF/dokutext/Release/brotlidec.dll": "c383ecb5d3d2c4be40f064b4746f76d26b4fe799a60e1fbe54ad16f08882d9e4",
+    "build/parent-clip/new-OFF/dokutext/Release/bz2.dll": "abded15bdcf62478e0f9bdd50a3ac8bf3f270c62156a1696cc782a114da6c6d1",
+    "build/parent-clip/new-OFF/dokutext/Release/freetype.dll": "fbd636e15f304508f268e65b686db194e32fd57c7e4585af72f533e92d1d15a7",
+    "build/parent-clip/new-OFF/dokutext/Release/harfbuzz.dll": "4740e64ea0fb5dac74a54324169a0c8937ccc0e8656f951288ace77835dce7df",
+    "build/parent-clip/new-OFF/dokutext/Release/libpng16.dll": "17b49d19910e3c1e14c412c73d978343456a47e21832470d35e72d962e90e3a0",
+    "build/parent-clip/new-OFF/dokutext/Release/z.dll": "42aed1158af099be286dcd715065349af4884f5a567e0376678b201f4106d3b2"
+  },
+  "orders": {
+    "pilot": [
+      [
+        "AA",
+        "BB"
+      ],
+      [
+        "AA",
+        "BB"
+      ]
+    ],
+    "main": [
+      [
+        "AB",
+        "AA",
+        "BA",
+        "BB"
+      ],
+      [
+        "BB",
+        "BA",
+        "AA",
+        "AB"
+      ],
+      [
+        "AB",
+        "AA",
+        "BA",
+        "BB"
+      ],
+      [
+        "BB",
+        "BA",
+        "AA",
+        "AB"
+      ]
+    ]
+  },
+  "mode": {
+    "pilot": "--solid-noto",
+    "main": "--solid-apis"
+  },
+  "warmups": 3,
+  "repetitions": 41,
+  "pilot_stop": "Any of the six Noto conditions in any AA/BB pair has absolute drift >=10%, or environment mismatch."
+}

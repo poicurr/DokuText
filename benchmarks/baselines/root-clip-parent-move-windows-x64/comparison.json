@@ -1,0 +1,12 @@
+{
+  "A": [
+    "build/root-clip/new-OFF/dokutext/Release/DokuTextRasterBench.exe",
+    "88d6e94163c000214c4f395520f4c3647aaa46bb",
+    "32351a10f6152bc95c486cebe3182fc529b24655605957a83b3951608e80c250"
+  ],
+  "B": [
+    "build/parent-clip/new-OFF/dokutext/Release/DokuTextRasterBench.exe",
+    "ca93f78f76ade8b27b41b183cd1e0f2d8ba8c348",
+    "014f8481ae02241461de9dc4d7c5752c18e02ede7216e766b83381841ec4410f"
+  ]
+}

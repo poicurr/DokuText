@@ -37,7 +37,10 @@ def save(path, obj):
 
 
 def executable(version):
-    return (Path("build/root-clip") / (VERSIONS[version][0] + "-OFF") / "dokutext/Release"
+    location = Path(VERSIONS[version][0])
+    if location.suffix.lower() == ".exe":
+        return location
+    return (Path("build/root-clip") / (location.name + "-OFF") / "dokutext/Release"
             / "DokuTextRasterBench.exe")
 
 
@@ -159,9 +162,11 @@ def check_run(record, manifest, phase):
 
 def run(directory, phase):
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf8"))
+    if {v: list(spec) for v, spec in VERSIONS.items()} != manifest["versions"]:
+        raise RuntimeError("comparison differs from the frozen executable specification")
     if files() != manifest["sha256"] or power() != manifest["power"]:
         raise RuntimeError("frozen files or power settings changed")
-    if phase == "main":
+    if phase == "main" and manifest.get("pilot_required", True):
         from fixed_pairs import load_pairs, read_runs
         pilot_path = directory / "pilot.jsonl"
         pilot = read_runs(pilot_path)
@@ -194,15 +199,27 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=["freeze", "pilot", "main"])
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--comparison", type=Path,
+                        help="JSON mapping A and B to [executable path, commit SHA, executable SHA-256]")
+    parser.add_argument("--main-only", action="store_true",
+                        help="freeze only the fixed four-block main schedule")
     args = parser.parse_args()
+    if args.comparison:
+        VERSIONS = json.loads(args.comparison.read_text(encoding="utf-8-sig"))
+        if set(VERSIONS) != {"A", "B"} or any(len(spec) != 3 for spec in VERSIONS.values()):
+            parser.error("comparison must specify both executable paths, commits and hashes")
+    if args.main_only and args.phase != "freeze":
+        parser.error("--main-only applies to freeze")
     if args.phase == "freeze":
         args.directory.mkdir(parents=True, exist_ok=True)
         save(args.directory / "manifest.json", dict(
             frozen_utc=datetime.now(timezone.utc).isoformat(), cwd=str(Path.cwd()),
             os=platform.platform(), cpu=CPU, logical_cpu_count=os.cpu_count(), versions=VERSIONS,
             cpu_index=CORE, affinity_mask=1 << CORE, priority_class="NORMAL_PRIORITY_CLASS",
-            power=power(), sha256=files(), orders=dict(pilot=PILOT, main=MAIN),
+            power=power(), sha256=files(), pilot_required=not args.main_only,
+            orders=dict(pilot=[] if args.main_only else PILOT, main=MAIN),
             mode=dict(pilot="--solid-noto", main="--solid-apis"), warmups=3, repetitions=41,
-            pilot_stop="Any of the six Noto conditions in any AA/BB pair has absolute drift >=10%, or environment mismatch."))
+            pilot_stop=None if args.main_only else
+            "Any of the six Noto conditions in any AA/BB pair has absolute drift >=10%, or environment mismatch."))
     else:
         run(args.directory, args.phase)

@@ -4,7 +4,7 @@
 
 ## 残存区間
 
-`😀🌈🍎🚀` のshaping済み `DokuText::rasterizeLine`、128px、palette 0、foreground未指定。保存済みの通常ON `new-on` から該当1条件を抽出し、元の41反復から中央値を照合した。Windows x64、Ryzen 5 3600、affinity mask 4、MSVC 19.52.37029.0 Release /O2、FreeType 2.14.3、HarfBuzz 14.2.1。ウォームアップ3回。追加の計時は不要だった。[通常ONログ](baselines/root-clip-windows-x64.jsonl.gz) · [計測条件と再現手順](RootClipReuse.md)
+`😀🌈🍎🚀` のshaping済み `DokuText::rasterizeLine`、128px、palette 0、foreground未指定。保存済みの通常ON `new-on` から該当1条件を抽出した。API全体、ClipSave、ClipChildReuseは圧縮ログに収録された41反復から再集計できる。表の他区間、RasterLine、SingleGlyph、ClipBoxFTは圧縮ログの保存中央値を参照した。実行時のローカル原ログでは、これらの区間も41反復から中央値の一致を確認した。Windows x64、Ryzen 5 3600、affinity mask 4、MSVC 19.52.37029.0 Release /O2、FreeType 2.14.3、HarfBuzz 14.2.1。ウォームアップ3回。[通常ONログ](baselines/root-clip-windows-x64.jsonl.gz) · [計測条件と再現手順](RootClipReuse.md)
 
 API全体のON中央値は2,955.9 µs（p10–p90 2,383.7～3,634.3 µs）。参考となる包含区間 `RasterLine` は1回・2,954.1 µs、`SingleGlyph` は4回・2,724.4 µs。以下の時間は各区間の独立した中央値。包含区間を行の順位や合計には使わない。
 
