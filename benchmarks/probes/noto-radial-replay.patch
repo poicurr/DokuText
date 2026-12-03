@@ -1,0 +1,165 @@
+--- a/src/core/RasterProfile.hpp
++++ b/src/core/RasterProfile.hpp
+@@ -33,6 +33,7 @@
+   X(MaskRender) X(MaskCopy) X(ClipSave) X(ClipMultiply) X(GroupInit) \
+   X(CompositeInit) X(LinearStops) X(RadialStops) X(SweepStops) \
+   X(LinearPixels) X(RadialPixels) X(SweepPixels) X(SolidPixels) \
++  X(ReplaySolve) X(ReplaySample) X(ReplayStore) \
+   X(ComposePixels) X(BlendPixels) X(GroupBlit) X(ClipBoxMask) X(ClipBoxFT) X(ClipBoxAlpha)
+
+ enum class Stage {
+--- a/src/adapter/render/ColrV1Renderer.cpp
++++ b/src/adapter/render/ColrV1Renderer.cpp
+@@ -1184,6 +1184,11 @@
+     const Vec2 c1 = fixedVec(gradient.c1);
+     const float r0 = fixed16Dot16ToFloat(gradient.r0);
+     const float r1 = fixed16Dot16ToFloat(gradient.r1);
++#ifdef DOKU_TEXT_RASTER_PROBES
++    std::vector<Vec2> points;
++    std::vector<float> parameters;
++    std::vector<std::array<uint8_t, 4>> colors;
++#endif
+     RASTER_SCOPE(RadialPixels, m_width, m_height);
+     for (int y = 0; y < m_height; ++y) {
+       for (int x = 0; x < m_width; ++x) {
+@@ -1201,9 +1206,57 @@
+         }
+         const auto color =
+             sampleColorLine(*position, stops, gradient.colorline.extend);
++#ifdef DOKU_TEXT_RASTER_PROBES
++        points.push_back(localPoint);
++        parameters.push_back(*position);
++        colors.push_back(color);
++#endif
+         accumulateColor(idx, coverage, color);
+       }
+     }
++#ifdef DOKU_TEXT_RASTER_PROBES
++    // Replay only the observed Noto PAD gradient with distinct opaque stops.
++    if (stops.size() == 3 && c0.x == c1.x && c0.y == c1.y && r0 == 0 &&
++        r1 > 0 && gradient.colorline.extend == FT_COLR_PAINT_EXTEND_PAD &&
++        stops[0].offset < stops[1].offset && stops[1].offset < stops[2].offset &&
++        std::all_of(stops.begin(), stops.end(), [](const auto &s) { return s.color[3] == 255; })) {
++      std::vector<PremulRgba> interpolated;
++      std::vector<std::array<uint8_t, 4>> expected;
++      for (std::size_t i = 0; i < parameters.size(); ++i) {
++        const float t = parameters[i];
++        if (t < stops.front().offset || t >= stops.back().offset) continue;
++        const auto upper = std::upper_bound(stops.begin(), stops.end(), t,
++            [](float x, const GradientStop &s) { return x < s.offset; });
++        const auto &lo = *(upper - 1);
++        const auto &hi = *upper;
++        const float f = (t - lo.offset) / (hi.offset - lo.offset);
++        interpolated.push_back({std::lerp(lo.linear.r, hi.linear.r, f),
++                                std::lerp(lo.linear.g, hi.linear.g, f),
++                                std::lerp(lo.linear.b, hi.linear.b, f),
++                                std::lerp(lo.linear.a, hi.linear.a, f)});
++        expected.push_back(colors[i]);
++      }
++      std::vector<float> solved(points.size());
++      std::vector<std::array<uint8_t, 4>> sampled(parameters.size()), stored(expected.size());
++      {
++        RASTER_SCOPE(ReplaySolve, static_cast<std::int64_t>(points.size()), 1);
++        for (std::size_t i = 0; i < points.size(); ++i)
++          solved[i] = solveRadialParameter(points[i], c0, c1, r0, r1).value_or(-1);
++      }
++      {
++        RASTER_SCOPE(ReplaySample, static_cast<std::int64_t>(parameters.size()), 1);
++        for (std::size_t i = 0; i < parameters.size(); ++i)
++          sampled[i] = sampleColorLine(parameters[i], stops, gradient.colorline.extend);
++      }
++      {
++        RASTER_SCOPE(ReplayStore, static_cast<std::int64_t>(expected.size()), 1);
++        for (std::size_t i = 0; i < expected.size(); ++i)
++          storePremul(stored[i].data(), interpolated[i]);
++      }
++      if (solved != parameters || sampled != colors || stored != expected)
++        throw std::runtime_error("radial replay differs from captured output");
++    }
++#endif
+   }
+
+   void paintSweepGradient(const FT_PaintSweepGradient &gradient) {
+--- a/benchmarks/RasterBench.cpp
++++ b/benchmarks/RasterBench.cpp
+@@ -403,27 +403,30 @@
+   results.print(slow);
+ }
+
+-void gradientControls(const std::string &font, int repeats, SlowGlyphs &slow) {
++void countPaintWork(const Input &input, unsigned px, int repeats, SlowGlyphs &slow) {
+   DokuTextContext context;
+   DokuText renderer(context);
+   TextLayoutContext layout;
+-  layout.fontChainId =
+-      context.registerFontFallbackChain({{font}, {font}, {font}});
+-  layout.pixelSize = 128;
+-  for (char ch : std::string("HPJKLO")) {
+-    Input input{font, std::string(1, ch), "", 1, 0, 0, 1};
+-    const auto shape = renderer.shapeLine(layout, input.first);
+-    Results r{input, 128, false, repeats};
+-    for (int i = -WARMUPS; i < repeats; ++i) {
+-      Sample s;
+-      const auto result =
+-          measure(s, [&] { return renderer.rasterizeLine(layout, shape); });
+-      checkGlyphs(result, input);
+-      checkWork(s, input, true, false);
+-      r.add("DokuText::rasterizeLine", "gradient-control", i, std::move(s));
+-    }
+-    r.print(slow);
+-  }
++  layout.fontChainId = context.registerFontFallbackChain(chain(input));
++  layout.pixelSize = px;
++  const auto shape = renderer.shapeLine(layout, input.first + input.second);
++  Results r{input, px, false, repeats};
++  for (int i = -WARMUPS; i < repeats; ++i) {
++    Sample s;
++    const auto result = measure(s, [&] { return renderer.rasterizeLine(layout, shape); });
++    checkGlyphs(result, input);
++    checkWork(s, input, true, false);
++#ifdef DOKU_TEXT_RASTER_PROBES
++    if (i >= 0 && s.probes[profile::Stage::ReplaySolve].calls) {
++      std::cout << "{\"replay_px\":" << px << ",\"ns\":[" <<
++          s.probes[profile::Stage::ReplaySolve].ns << ',' <<
++          s.probes[profile::Stage::ReplaySample].ns << ',' <<
++          s.probes[profile::Stage::ReplayStore].ns << "]}\n";
++    }
++#endif
++    r.add("DokuText::rasterizeLine", "pixel-counts", i, std::move(s));
++  }
++  r.print(slow);
+ }
+
+ } // namespace
+@@ -451,27 +454,11 @@
+             << "\",\"harfbuzz\":\"" << hb_version_string()
+             << "\",\"probes\":" << std::boolalpha << probes
+             << ",\"warmups\":" << WARMUPS << "}\n";
+-  const std::string fixture = "tests/fixtures/colr.ttf";
+-  const Input inputs[] = {
+-      {fixture, "GABH", "JLTU", 8, 1, 1, 6},
+-      {fixture, "LLLL", "LLLL", 8, 0, 0, 1},
+-      {"fonts/Inter/static/Inter_18pt-Regular.ttf", "Doku", "Text", 8, 8, 0, 0},
+-      {"fonts/Noto_Color_Emoji/NotoColorEmoji-Regular.ttf", "😀🌈", "🍎🚀", 4,
+-       0, 0, 4},
+-  };
++  const Input noto{"fonts/Noto_Color_Emoji/NotoColorEmoji-Regular.ttf", "😀🌈", "🍎🚀", 4, 0, 0, 4};
++  require(std::filesystem::is_regular_file(noto.font), "Noto replay font missing");
+   SlowGlyphs slow;
+-  for (const auto &input : inputs) {
+-    if (!std::filesystem::is_regular_file(input.font)) {
+-      require(input.font != fixture, "missing required fixture");
+-      std::cout << "{\"not_run\":" << std::quoted(input.font) << "}\n";
+-      continue;
+-    }
+-    for (unsigned px : {32U, 128U}) {
+-      run<false>(input, px, repeats, slow);
+-      run<true>(input, px, repeats, slow);
+-    }
+-  }
+-  gradientControls(fixture, repeats, slow);
++  for (unsigned px : {32U, 128U})
++    countPaintWork(noto, px, repeats, slow);
+   std::vector<std::pair<Count, GlyphKey>> ranking;
+   for (const auto &[key, times] : slow)
+     ranking.emplace_back(quantile(times, 50), key);

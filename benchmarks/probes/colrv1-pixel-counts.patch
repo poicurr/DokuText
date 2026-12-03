@@ -1,0 +1,227 @@
+--- a/src/core/RasterProfile.hpp
++++ b/src/core/RasterProfile.hpp
+@@ -33,6 +33,7 @@
+   X(MaskRender) X(MaskCopy) X(ClipSave) X(ClipMultiply) X(GroupInit) \
+   X(CompositeInit) X(LinearStops) X(RadialStops) X(SweepStops) \
+   X(LinearPixels) X(RadialPixels) X(SweepPixels) X(SolidPixels) \
++  X(GradRect) X(GradCovered) X(RadialValid) X(GradEndpoint) X(GradLerp) X(GradClear) X(SolidZero) X(SolidDstClear) X(SolidOpaque) X(SolidMixed) X(SolidChannels) X(SolidRepeat) X(SolidRepeatChannels) \
+   X(ComposePixels) X(BlendPixels) X(GroupBlit) X(ClipBoxMask) X(ClipBoxFT) X(ClipBoxAlpha)
+
+ enum class Stage {
+--- a/src/adapter/render/ColrV1Renderer.cpp
++++ b/src/adapter/render/ColrV1Renderer.cpp
+@@ -573,23 +573,28 @@
+ sampleColorLine(float value, const std::vector<GradientStop> &stops,
+                 FT_PaintExtend extend) {
+   if (stops.empty()) {
++    RASTER_RECORD(GradClear, calls, 1);
+     return {0U, 0U, 0U, 0U};
+   }
+   const float minOffset = stops.front().offset;
+   const float maxOffset = stops.back().offset;
+   if (minOffset == maxOffset) {
+     if (stops.size() > 1 && extend != FT_COLR_PAINT_EXTEND_PAD) {
++      RASTER_RECORD(GradClear, calls, 1);
+       return {};
+     }
++    RASTER_RECORD(GradEndpoint, calls, 1);
+     return value < minOffset ? stops.front().color : stops.back().color;
+   }
+   if (value < minOffset || value > maxOffset) {
+     if (extend == FT_COLR_PAINT_EXTEND_PAD) {
++      RASTER_RECORD(GradEndpoint, calls, 1);
+       return value < minOffset ? stops.front().color : stops.back().color;
+     }
+     value = applyExtend(value, minOffset, maxOffset, extend);
+   }
+   if (value >= stops.back().offset) {
++    RASTER_RECORD(GradEndpoint, calls, 1);
+     return stops.back().color;
+   }
+   auto upper = std::upper_bound(
+@@ -599,12 +604,14 @@
+   const GradientStop &stopA = *(upper - 1);
+   const float span = stopB.offset - stopA.offset;
+   if (span <= 1e-6F) {
++    RASTER_RECORD(GradEndpoint, calls, 1);
+     return stopB.color;
+   }
+   const float factor = (value - stopA.offset) / span;
+   std::array<uint8_t, 4> result{};
+   const auto &a = stopA.linear;
+   const auto &b = stopB.linear;
++  RASTER_RECORD(GradLerp, calls, 1);
+   storePremul(result.data(),
+               {std::lerp(a.r, b.r, factor), std::lerp(a.g, b.g, factor),
+                std::lerp(a.b, b.b, factor), std::lerp(a.a, b.a, factor)});
+@@ -1152,6 +1159,9 @@
+       return;
+     }
+     RASTER_SCOPE(LinearPixels, m_width, m_height);
++    RASTER_RECORD(GradRect, pixels,
++                  (m_clipMask.bounds.x1 - m_clipMask.bounds.x0) *
++                      (m_clipMask.bounds.y1 - m_clipMask.bounds.y0));
+     for (int y = 0; y < m_height; ++y) {
+       for (int x = 0; x < m_width; ++x) {
+         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
+@@ -1160,6 +1170,7 @@
+         if (coverage <= 0.0F) {
+           continue;
+         }
++        RASTER_RECORD(GradCovered, calls, 1);
+         const Vec2 devicePoint = pixelToDevice(x, y, m_bounds);
+         const Vec2 localPoint = apply(inverse, devicePoint);
+         const float position =
+@@ -1185,6 +1196,9 @@
+     const float r0 = fixed16Dot16ToFloat(gradient.r0);
+     const float r1 = fixed16Dot16ToFloat(gradient.r1);
+     RASTER_SCOPE(RadialPixels, m_width, m_height);
++    RASTER_RECORD(GradRect, pixels,
++                  (m_clipMask.bounds.x1 - m_clipMask.bounds.x0) *
++                      (m_clipMask.bounds.y1 - m_clipMask.bounds.y0));
+     for (int y = 0; y < m_height; ++y) {
+       for (int x = 0; x < m_width; ++x) {
+         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
+@@ -1193,12 +1207,14 @@
+         if (coverage <= 0.0F) {
+           continue;
+         }
++        RASTER_RECORD(GradCovered, calls, 1);
+         const Vec2 devicePoint = pixelToDevice(x, y, m_bounds);
+         const Vec2 localPoint = apply(inverse, devicePoint);
+         const auto position = solveRadialParameter(localPoint, c0, c1, r0, r1);
+         if (!position) {
+           continue;
+         }
++        RASTER_RECORD(RadialValid, calls, 1);
+         const auto color =
+             sampleColorLine(*position, stops, gradient.colorline.extend);
+         accumulateColor(idx, coverage, color);
+@@ -1225,6 +1241,9 @@
+       return;
+     }
+     RASTER_SCOPE(SweepPixels, m_width, m_height);
++    RASTER_RECORD(GradRect, pixels,
++                  (m_clipMask.bounds.x1 - m_clipMask.bounds.x0) *
++                      (m_clipMask.bounds.y1 - m_clipMask.bounds.y0));
+     for (int y = 0; y < m_height; ++y) {
+       for (int x = 0; x < m_width; ++x) {
+         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
+@@ -1233,11 +1252,13 @@
+         if (coverage <= 0.0F) {
+           continue;
+         }
++        RASTER_RECORD(GradCovered, calls, 1);
+         const Vec2 devicePoint = pixelToDevice(x, y, m_bounds);
+         const Vec2 localPoint = apply(inverse, devicePoint);
+         const float dx = localPoint.x - center.x;
+         const float dy = localPoint.y - center.y;
+         const float angle = normalizeAngle(std::atan2(dy, dx));
++        RASTER_RECORD(GradEndpoint, calls, span == 0.0F);
+         const auto color =
+             span == 0.0F ? (angle < startAngle ? stops.front().color
+                                                : stops.back().color)
+@@ -1280,6 +1301,10 @@
+   void blendSolid(const std::array<uint8_t, 4> &color) {
+     const auto &bounds = m_clipMask.bounds;
+     RASTER_SCOPE(SolidPixels, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
++#ifdef DOKU_TEXT_RASTER_PROBES
++    // One candidate reuse key per solid paint. No output is memoized here.
++    std::uint64_t lastMixedKey = UINT64_MAX;
++#endif
+     for (int y = bounds.y0; y < bounds.y1; ++y) {
+       for (int x = bounds.x0; x < bounds.x1; ++x) {
+         const std::size_t idx = static_cast<std::size_t>(y) * m_width + x;
+@@ -1288,6 +1313,30 @@
+         if (coverage <= 0.0F) {
+           continue;
+         }
++#ifdef DOKU_TEXT_RASTER_PROBES
++        const auto *dst = currentTarget().rgba().data() + 4 * idx;
++        const auto mask = m_clipMask.data[idx];
++        if (color[3] == 0) {
++          RASTER_RECORD(SolidZero, calls, 1);
++        } else if (dst[3] == 0) {
++          RASTER_RECORD(SolidDstClear, calls, 1);
++        } else if (color[3] == 255 && mask == 255) {
++          RASTER_RECORD(SolidOpaque, calls, 1);
++        } else {
++          const unsigned channels = (color[0] != dst[0]) + (color[1] != dst[1]) +
++                                    (color[2] != dst[2]);
++          const std::uint64_t key = (std::uint64_t{mask} << 32) |
++              (std::uint64_t{dst[3]} << 24) | (std::uint64_t{dst[2]} << 16) |
++              (std::uint64_t{dst[1]} << 8) | dst[0];
++          RASTER_RECORD(SolidMixed, calls, 1);
++          RASTER_RECORD(SolidChannels, calls, channels);
++          if (lastMixedKey == key) {
++            RASTER_RECORD(SolidRepeat, calls, 1);
++            RASTER_RECORD(SolidRepeatChannels, calls, channels);
++          }
++          lastMixedKey = key;
++        }
++#endif
+         accumulateColor(idx, coverage, color);
+       }
+     }
+--- a/benchmarks/RasterBench.cpp
++++ b/benchmarks/RasterBench.cpp
+@@ -403,27 +403,22 @@
+   results.print(slow);
+ }
+
+-void gradientControls(const std::string &font, int repeats, SlowGlyphs &slow) {
++void countPaintWork(const Input &input, unsigned px, int repeats, SlowGlyphs &slow) {
+   DokuTextContext context;
+   DokuText renderer(context);
+   TextLayoutContext layout;
+-  layout.fontChainId =
+-      context.registerFontFallbackChain({{font}, {font}, {font}});
+-  layout.pixelSize = 128;
+-  for (char ch : std::string("HPJKLO")) {
+-    Input input{font, std::string(1, ch), "", 1, 0, 0, 1};
+-    const auto shape = renderer.shapeLine(layout, input.first);
+-    Results r{input, 128, false, repeats};
+-    for (int i = -WARMUPS; i < repeats; ++i) {
+-      Sample s;
+-      const auto result =
+-          measure(s, [&] { return renderer.rasterizeLine(layout, shape); });
+-      checkGlyphs(result, input);
+-      checkWork(s, input, true, false);
+-      r.add("DokuText::rasterizeLine", "gradient-control", i, std::move(s));
+-    }
+-    r.print(slow);
+-  }
++  layout.fontChainId = context.registerFontFallbackChain(chain(input));
++  layout.pixelSize = px;
++  const auto shape = renderer.shapeLine(layout, input.first + input.second);
++  Results r{input, px, false, repeats};
++  for (int i = -WARMUPS; i < repeats; ++i) {
++    Sample s;
++    const auto result = measure(s, [&] { return renderer.rasterizeLine(layout, shape); });
++    checkGlyphs(result, input);
++    checkWork(s, input, true, false);
++    r.add("DokuText::rasterizeLine", "pixel-counts", i, std::move(s));
++  }
++  r.print(slow);
+ }
+
+ } // namespace
+@@ -467,11 +462,13 @@
+       continue;
+     }
+     for (unsigned px : {32U, 128U}) {
+-      run<false>(input, px, repeats, slow);
+-      run<true>(input, px, repeats, slow);
+-    }
+-  }
+-  gradientControls(fixture, repeats, slow);
++      countPaintWork(input, px, repeats, slow);
++    }
++  }
++  for (char ch : std::string("HPJKLO")) {
++    for (unsigned px : {32U, 128U})
++      countPaintWork({fixture, std::string(1, ch), "", 1, 0, 0, 1}, px, repeats, slow);
++  }
+   std::vector<std::pair<Count, GlyphKey>> ranking;
+   for (const auto &[key, times] : slow)
+     ranking.emplace_back(quantile(times, 50), key);
