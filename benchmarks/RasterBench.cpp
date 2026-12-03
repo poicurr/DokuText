@@ -486,6 +486,16 @@ int main(int argc, char **argv) try {
   };
   if (argc == 5) {
     const std::string mode = argv[4];
+#ifdef DOKU_TEXT_RASTER_PROBES
+    if (mode == "--clip-depth") {
+      g_emitSamples = g_emitStageSamples = true;
+      SlowGlyphs slow;
+      const Input depth{"tests/fixtures/clip.ttf", "A", "F", 2, 0, 0, 2};
+      for (unsigned px : {32U, 128U})
+        run<false>(depth, px, repeats, slow, true);
+      return 0;
+    }
+#endif
     if (mode == "--solid-noto" || mode == "--solid-apis") {
       g_emitSamples = true;
       SlowGlyphs slow;

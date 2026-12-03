@@ -7,13 +7,15 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib.tables.otTables import CompositeMode, ExtendMode, PaintFormat as F
 
 
-def outline(box=None):
+def outline(box=None, diagonal=False):
     pen = TTGlyphPen(None)
     if box:
         x0, y0, x1, y1 = box
         pen.moveTo((x0, y0))
-        for point in [(x0, y1), (x1, y1), (x1, y0)]:
-            pen.lineTo(point)
+        pen.lineTo((x0, y1))
+        pen.lineTo((x1, y1))
+        if not diagonal:
+            pen.lineTo((x1, y0))
         pen.closePath()
     return pen.glyph()
 
@@ -57,14 +59,16 @@ paints = {
     "M": clip("outer", clip("right", solid(7))),  # Invalid palette even under empty clip.
     "N": clip("outer", shifted), "O": shifted,
     "P": clip("outer", clip("right", blue)),
+    "Q": clip("diagonal", clip("diagonal", red)), "R": clip("diagonal", red),
 }
 boxes = {"outer": (100, 100, 400, 500), "inner": (250, 300, 650, 550),
-         "intersection": (250, 300, 400, 500), "right": (450, 100, 550, 400)}
+         "intersection": (250, 300, 400, 500), "right": (450, 100, 550, 400),
+         "diagonal": (0, 0, 600, 600)}
 order = [".notdef", *paints, *boxes, "blank"]
 font = FontBuilder(1000, isTTF=True)
 font.setupGlyphOrder(order)
 font.setupCharacterMap({ord(c): c for c in paints})
-font.setupGlyf({name: outline(boxes.get(name)) for name in order})
+font.setupGlyf({name: outline(boxes.get(name), name == "diagonal") for name in order})
 font.setupHorizontalMetrics({name: (700, boxes.get(name, (0,))[0]) for name in order})
 font.setupHorizontalHeader(ascent=800, descent=-200)
 font.setupNameTable(dict(familyName="DokuText Clip Test", styleName="Regular"))

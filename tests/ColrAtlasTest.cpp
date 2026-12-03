@@ -141,11 +141,14 @@ void checkNestedClips() {
     const auto empty = op.run([&] { return sample(ch); });
     using enum profile::Stage;
     check(op.sample[MaskLoad].calls == 2 && op.sample[MaskRender].calls == 2 &&
-              op.sample[ClipMultiply].calls == 2 &&
-              op.sample[ClipMultiply].pixels < op.sample[ClipMultiply].bytes &&
-              op.sample[ClipMultiply].bytes == 2 * 60 * 60,
-          "disjoint clips must rasterize both outlines and initialize both "
-          "masks");
+              op.sample[MaskInit].bytes == 2 * 60 * 60 &&
+              op.sample[ClipChildReuse].calls == 1 &&
+              op.sample[ClipMultiply].calls == 1 &&
+              op.sample[ClipMultiply].pixels == 0 &&
+              op.sample[ClipMultiply].bytes == 60 * 60 &&
+              op.sample[ClipSave].calls == 2 && op.sample[ClipRestore].calls == 2,
+          "disjoint clips must reuse the outer mask and initialize the empty "
+          "nested product");
     if (ch == 'P') {
       check(op.sample[SolidPixels].calls == 1 &&
                 op.sample[SolidPixels].pixels == 0,
@@ -206,6 +209,21 @@ void checkNestedClips() {
           "nested antialiased coverage rounding");
   }
   check(partialEdge, "fractional outline needs an antialiased edge");
+
+  // The triangle spans the full mask, with transparent pixels and an AA diagonal.
+  request.pixelSize = 100;
+  const auto triangle = sample('R'), doubled = sample('Q');
+  check(triangle.width() == 60 && triangle.height() == 60 &&
+            doubled.width() == 60 && doubled.height() == 60 &&
+            triangle.at(0, 0)[3] > 0 && triangle.at(59, 59)[3] > 0 &&
+            triangle.at(59, 0)[3] == 0 && triangle.at(0, 59)[3] == 255 &&
+            triangle.at(30, 30)[3] > 0 && triangle.at(30, 30)[3] < 255,
+        "full mask bounds must include a transparent area and an AA edge");
+  for (std::size_t i = 0; i < triangle.pixels.size(); ++i) {
+    const int a = triangle.pixels[i][3];
+    check(doubled.pixels[i][3] == (a * a + 127) / 255,
+          "nested full-bounds clip must multiply edge coverage");
+  }
 }
 
 } // namespace

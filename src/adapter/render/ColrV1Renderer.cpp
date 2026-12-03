@@ -1327,11 +1327,19 @@ private:
     log("pop transform");
   }
 
-  void pushClipMask(const AlphaMask &mask) {
+  void pushClipMask(AlphaMask &&mask) {
     bump(m_stats ? &m_stats->m_clipPushes : nullptr);
+    const bool root = m_clipStack.empty();
     {
       RASTER_SCOPE(ClipSave, m_clipMask.width, m_clipMask.height, 1);
       m_clipStack.push_back(m_clipMask);
+    }
+    if (root) {
+      // The root covers the full target at 255, so its product is the child.
+      RASTER_SCOPE(ClipChildReuse);
+      m_clipMask = std::move(mask);
+      log("push clip mask");
+      return;
     }
     const auto &child = mask.bounds;
     const MaskRect overlap =
@@ -1359,12 +1367,12 @@ private:
     }
     m_clipMask = std::move(m_clipStack.back());
     m_clipStack.pop_back();
+    RASTER_RECORD(ClipRestore, calls, 1);
     log("pop clip mask");
   }
 
   void pushGlyphClip(FT_UInt glyphId) {
-    AlphaMask mask = rasterizeGlyphMask(glyphId);
-    pushClipMask(mask);
+    pushClipMask(rasterizeGlyphMask(glyphId));
   }
 
   void popGlyphClip() { popClipMask(); }

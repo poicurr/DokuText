@@ -31,7 +31,7 @@ struct Metric {
   X(Submission) X(Snapshot) X(UploadPlan) \
   X(PlanRetained) X(PlanLimit) X(PlanReuse) \
   X(PlanLookup) X(Paint) X(GraphBounds) X(BoundsLoad) X(RootImage) X(RootMask) X(MaskInit) X(MaskLoad) \
-  X(MaskRender) X(MaskCopy) X(ClipSave) X(ClipMultiply) X(GroupInit) \
+  X(MaskRender) X(MaskCopy) X(ClipSave) X(ClipMultiply) X(ClipChildReuse) X(ClipRestore) X(GroupInit) \
   X(CompositeInit) X(LinearStops) X(RadialStops) X(SweepStops) \
   X(LinearPixels) X(RadialPixels) X(SweepPixels) X(SolidPixels) \
   X(SolidSourceDecode) X(RadialInterpolated) X(RadialOpaque) \
