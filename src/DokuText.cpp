@@ -4,6 +4,8 @@
 #include "adapter/render/ColrV0Renderer.hpp"
 #include <DokuText/DokuText.hpp>
 #include FT_GLYPH_H
+#include <SheenBidi/SheenBidi.h>
+#include <utf8proc.h>
 
 #include <algorithm>
 #include <array>
@@ -341,40 +343,20 @@ encodeUtf8(const std::vector<std::uint32_t> &codePoints) {
 clusterText(const std::vector<std::uint32_t> &codePoints) {
   std::vector<TextCluster> clusters;
   std::size_t byteOffset = 0;
-  for (std::size_t i = 0; i < codePoints.size();) {
-    TextCluster cluster;
-    cluster.m_beginByteOffset = byteOffset;
-    cluster.m_codePoints.push_back(codePoints[i]);
-    byteOffset += utf8Length(codePoints[i++]);
-
-    if (isRegionalIndicator(cluster.m_codePoints.front()) &&
-        i < codePoints.size() && isRegionalIndicator(codePoints[i])) {
-      cluster.m_codePoints.push_back(codePoints[i]);
-      byteOffset += utf8Length(codePoints[i++]);
+  utf8proc_int32_t previous = 0;
+  utf8proc_int32_t graphemeState = 0;
+  for (const std::uint32_t codePoint : codePoints) {
+    const auto scalar = static_cast<utf8proc_int32_t>(codePoint);
+    if (clusters.empty() ||
+        utf8proc_grapheme_break_stateful(previous, scalar, &graphemeState)) {
+      auto &cluster = clusters.emplace_back();
+      cluster.m_beginByteOffset = byteOffset;
     }
-
-    while (i < codePoints.size()) {
-      const std::uint32_t codePoint = codePoints[i];
-      if (isVariationSelector(codePoint) || isEmojiModifier(codePoint) ||
-          isKeycapCombiner(codePoint) || isTagCodePoint(codePoint)) {
-        cluster.m_codePoints.push_back(codePoint);
-        byteOffset += utf8Length(codePoint);
-        ++i;
-        continue;
-      }
-      if (isEmojiJoiner(codePoint) && i + 1U < codePoints.size()) {
-        cluster.m_codePoints.push_back(codePoint);
-        byteOffset += utf8Length(codePoint);
-        cluster.m_codePoints.push_back(codePoints[i + 1U]);
-        byteOffset += utf8Length(codePoints[i + 1U]);
-        i += 2U;
-        continue;
-      }
-      break;
-    }
-
+    auto &cluster = clusters.back();
+    cluster.m_codePoints.push_back(codePoint);
+    byteOffset += utf8Length(codePoint);
     cluster.m_endByteOffset = byteOffset;
-    clusters.push_back(std::move(cluster));
+    previous = scalar;
   }
   return clusters;
 }
@@ -922,6 +904,233 @@ clusterUsesColorRendering(FontContext &font,
   return isColorGlyph ? BlendHint::PremultipliedAlpha : BlendHint::Coverage;
 }
 
+class BidiParagraph {
+public:
+  explicit BidiParagraph(std::string_view text) {
+    if (std::all_of(text.begin(), text.end(), [](unsigned char c) { return c < 128; })) {
+      return;
+    }
+    const SBCodepointSequence sequence{SBStringEncodingUTF8, text.data(),
+                                       text.size()};
+    m_algorithm.reset(SBAlgorithmCreate(&sequence));
+    if (!m_algorithm) throw std::bad_alloc();
+    for (std::size_t start = 0; start < text.size();) {
+      ParagraphHandle paragraph(SBAlgorithmCreateParagraph(
+          m_algorithm.get(), start, text.size() - start, SBLevelDefaultLTR));
+      if (!paragraph) throw std::bad_alloc();
+      const auto length = SBParagraphGetLength(paragraph.get());
+      if (length == 0) throw std::runtime_error("Empty bidi paragraph");
+      m_paragraphs.push_back(std::move(paragraph));
+      start += length;
+    }
+  }
+
+  [[nodiscard]] SBLevel levelAt(std::size_t byteOffset) const {
+    for (const auto &paragraph : m_paragraphs) {
+      const auto start = SBParagraphGetOffset(paragraph.get());
+      if (byteOffset >= start && byteOffset - start < SBParagraphGetLength(paragraph.get()))
+        return SBParagraphGetLevelsPtr(paragraph.get())[byteOffset - start];
+    }
+    return 0;
+  }
+
+  // Resolve each soft line from its original paragraph (including its
+  // embedding controls and base direction), not from the isolated substring.
+  void applyVisualOrder(TextShapeResult &shape, std::size_t firstByte) const {
+    if (m_paragraphs.empty() || shape.clusters.empty()) return;
+    const auto &clusters = shape.clusters;
+    auto &order = shape.visualClusterOrder;
+    order.reserve(clusters.size());
+    const auto indexAt = [&](std::size_t byte) {
+      return static_cast<std::size_t>(std::lower_bound(
+          clusters.begin(), clusters.end(), byte,
+          [=](const ShapedCluster &cluster, std::size_t offset) {
+            return cluster.beginByteOffset < offset;
+          }) - clusters.begin());
+    };
+    for (const auto &paragraph : m_paragraphs) {
+      const auto start = SBParagraphGetOffset(paragraph.get());
+      const auto lo = std::max<std::size_t>(start, firstByte);
+      const auto hi = std::min<std::size_t>(
+          start + SBParagraphGetLength(paragraph.get()), firstByte + shape.text.size());
+      if (lo >= hi) continue;
+      const LineHandle line(SBParagraphCreateLine(paragraph.get(), lo, hi - lo));
+      if (!line) throw std::bad_alloc();
+      const auto *runs = SBLineGetRunsPtr(line.get());
+      const auto count = SBLineGetRunCount(line.get());
+      for (SBUInteger i = 0; i < count; ++i) {
+        const auto &run = runs[i];
+        auto begin = indexAt(run.offset);
+        auto end = indexAt(run.offset + run.length);
+        const bool rtl = (run.level & 1) != 0;
+        while (begin < end) {
+          const auto index = rtl ? --end : begin++;
+          shape.clusters[index].rightToLeft = rtl;
+          order.push_back(index);
+        }
+      }
+    }
+    if (order.size() != clusters.size()) {
+      throw std::runtime_error("Bidi line did not cover every shaped cluster");
+    }
+  }
+
+private:
+  using AlgorithmHandle = std::unique_ptr<std::remove_pointer_t<SBAlgorithmRef>,
+                                           decltype([](SBAlgorithmRef p) { SBAlgorithmRelease(p); })>;
+  using ParagraphHandle = std::unique_ptr<std::remove_pointer_t<SBParagraphRef>,
+                                           decltype([](SBParagraphRef p) { SBParagraphRelease(p); })>;
+  using LineHandle = std::unique_ptr<std::remove_pointer_t<SBLineRef>,
+                                    decltype([](SBLineRef p) { SBLineRelease(p); })>;
+  AlgorithmHandle m_algorithm;
+  std::vector<ParagraphHandle> m_paragraphs;
+};
+
+[[nodiscard]] hb_script_t clusterScript(const TextCluster &cluster) {
+  for (const auto codePoint : cluster.m_codePoints) {
+    const auto script =
+        hb_unicode_script(hb_unicode_funcs_get_default(), codePoint);
+    if (script != HB_SCRIPT_COMMON && script != HB_SCRIPT_INHERITED &&
+        script != HB_SCRIPT_UNKNOWN) {
+      return script;
+    }
+  }
+  return HB_SCRIPT_COMMON;
+}
+
+// Shaping clusters are raster/atlas units, not editing boundaries. Shape
+// adjacent graphemes together and keep HarfBuzz's byte mapping through ligatures.
+[[nodiscard]] std::vector<ResolvedShapedCluster> shapeContextualRuns(
+    std::vector<ResolvedShapedCluster> clusters, std::string_view text,
+    const BidiParagraph &bidi) {
+  if (text.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+    throw std::length_error("Text line is too long for HarfBuzz");
+  }
+  std::vector<ResolvedShapedCluster> result;
+  result.reserve(clusters.size());
+  HbBufferHandle buffer(hb_buffer_create());
+  if (!buffer || !hb_buffer_allocation_successful(buffer.get())) {
+    throw std::bad_alloc();
+  }
+  for (std::size_t begin = 0; begin < clusters.size();) {
+    const auto level = bidi.levelAt(clusters[begin].cluster.m_beginByteOffset);
+    const auto sameFont = [&](std::size_t i) {
+      return bidi.levelAt(clusters[i].cluster.m_beginByteOffset) == level &&
+             clusters[i].font == clusters[begin].font &&
+             clusters[i].requestedRole == clusters[begin].requestedRole &&
+             clusters[i - 1].cluster.m_endByteOffset ==
+                 clusters[i].cluster.m_beginByteOffset;
+    };
+    auto script = clusterScript(clusters[begin].cluster);
+    std::size_t end = begin + 1;
+    while (end < clusters.size() && sameFont(end)) {
+      const auto next = clusterScript(clusters[end].cluster);
+      if (script == HB_SCRIPT_COMMON) {
+        script = next;
+      } else if (next != HB_SCRIPT_COMMON && next != script) {
+        break;
+      }
+      ++end;
+    }
+    const auto keepOriginal = [&] {
+      for (auto i = begin; i < end; ++i) {
+        auto &cluster = clusters[i];
+        if (cluster.shapedGlyphs.empty()) {
+          cluster.shapedGlyphs = shapeTextCluster(*cluster.font, cluster.cluster);
+          cluster.isColorGlyph =
+              clusterUsesColorRendering(*cluster.font, cluster.shapedGlyphs);
+        }
+        result.push_back(std::move(cluster));
+      }
+    };
+    // A one-grapheme font run can still need neighboring joining context.
+    if (end - begin == 1 &&
+        (text.size() == clusters[begin].cluster.m_endByteOffset -
+                           clusters[begin].cluster.m_beginByteOffset ||
+         script == HB_SCRIPT_COMMON)) {
+      keepOriginal();
+      begin = end;
+      continue;
+    }
+    const auto firstByte = clusters[begin].cluster.m_beginByteOffset;
+    const auto endByte = clusters[end - 1].cluster.m_endByteOffset;
+    hb_buffer_reset(buffer.get());
+    hb_buffer_set_cluster_level(buffer.get(), HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
+    const bool rtl = (level & 1) != 0;
+    hb_buffer_set_direction(buffer.get(), rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+    hb_buffer_set_script(buffer.get(), script);
+    hb_buffer_set_language(buffer.get(), hb_language_get_default());
+    hb_buffer_add_utf8(buffer.get(), text.data(), static_cast<int>(text.size()),
+                       static_cast<unsigned>(firstByte),
+                       static_cast<int>(endByte - firstByte));
+    // HarfBuzz keeps surrounding UTF-8 as context, but all scalars in an
+    // editing grapheme must share the original byte offset.
+    unsigned beforeShape = 0;
+    auto *rawInfos = hb_buffer_get_glyph_infos(buffer.get(), &beforeShape);
+    auto grapheme = begin;
+    for (unsigned i = 0; i < beforeShape; ++i) {
+      while (grapheme + 1 < end &&
+             rawInfos[i].cluster >= clusters[grapheme].cluster.m_endByteOffset) {
+        ++grapheme;
+      }
+      rawInfos[i].cluster =
+          static_cast<unsigned>(clusters[grapheme].cluster.m_beginByteOffset);
+    }
+    hb_shape(clusters[begin].font->m_hbFont.get(), buffer.get(), nullptr, 0);
+    if (!hb_buffer_allocation_successful(buffer.get())) {
+      throw std::bad_alloc();
+    }
+    unsigned count = 0;
+    const auto *infos = hb_buffer_get_glyph_infos(buffer.get(), &count);
+    const auto *positions = hb_buffer_get_glyph_positions(buffer.get(), nullptr);
+    if (count == 0 || std::any_of(infos, infos + count, [](const auto &info) {
+          return info.codepoint == 0;
+        })) {
+      keepOriginal();
+      begin = end;
+      continue;
+    }
+    const auto round26dot6 = [](hb_position_t value) {
+      return static_cast<int>(std::lround(static_cast<double>(value) / 64.0));
+    };
+    auto logical = begin;
+    // RTL shaping preserves the cluster sign, but visual ordering belongs to
+    // the line layout and must not reorder the text used by the wrapping pass.
+    unsigned group = rtl ? count : 0;
+    while (rtl ? group != 0 : group < count) {
+      unsigned lo = rtl ? group - 1 : group;
+      unsigned hi = rtl ? group : group + 1;
+      if (rtl) {
+        while (lo != 0 && infos[lo - 1].cluster == infos[lo].cluster) --lo;
+      } else {
+        while (hi < count && infos[hi].cluster == infos[lo].cluster) ++hi;
+      }
+      const std::size_t boundary = rtl
+          ? (lo != 0 ? infos[lo - 1].cluster : endByte)
+          : (hi < count ? infos[hi].cluster : endByte);
+      auto resolved = std::move(clusters[logical++]);
+      resolved.shapedGlyphs.clear();
+      while (logical < end &&
+             clusters[logical].cluster.m_beginByteOffset < boundary) {
+        auto &merged = clusters[logical++].cluster;
+        resolved.cluster.m_codePoints.insert(resolved.cluster.m_codePoints.end(),
+            merged.m_codePoints.begin(), merged.m_codePoints.end());
+        resolved.cluster.m_endByteOffset = merged.m_endByteOffset;
+      }
+      for (auto i = lo; i < hi; ++i) {
+        resolved.shapedGlyphs.push_back({infos[i].codepoint,
+          round26dot6(positions[i].x_advance), round26dot6(positions[i].y_advance),
+          round26dot6(positions[i].x_offset), round26dot6(positions[i].y_offset)});
+      }
+      resolved.isColorGlyph = clusterUsesColorRendering(*resolved.font, resolved.shapedGlyphs);
+      result.push_back(std::move(resolved));
+      group = rtl ? lo : hi;
+    }
+    begin = end;
+  }
+  return result;
+}
+
 [[nodiscard]] GlyphHandle clusterGlyphHandle(const ShapedCluster &cluster,
                                              const TextLayoutContext &context) {
   if (cluster.glyphs.empty()) {
@@ -1141,6 +1350,7 @@ wrapShapeResult(TextShapeResult lineShape, int wrappingWidth,
     return wrapped;
   }
 
+  const BidiParagraph paragraph(lineShape.text);
   std::size_t lineBegin = 0;
   std::size_t diagnosticIndex = 0;
   std::size_t sourceLineBegin = 0;
@@ -1148,7 +1358,13 @@ wrapShapeResult(TextShapeResult lineShape, int wrappingWidth,
   const auto appendLine = [&](std::size_t endCluster) {
     TextShapeResult line;
     line.metrics = lineShape.metrics;
-    line.metrics.lineWidth += currentWidth;
+    line.metrics.lineWidth = currentWidth;
+    const auto firstByte = lineBegin == 0
+        ? 0U : lineShape.clusters[lineBegin].beginByteOffset;
+    const auto endByte = endCluster == lineShape.clusters.size()
+        ? lineShape.text.size() : lineShape.clusters[endCluster].beginByteOffset;
+    line.text = lineShape.text.substr(firstByte, endByte - firstByte);
+    line.sourceByteOffset = firstByte;
     line.clusters.reserve(endCluster - lineBegin);
     line.fallbackTrace.reserve(endCluster - lineBegin);
     for (std::size_t index = lineBegin; index < endCluster; ++index) {
@@ -1156,7 +1372,6 @@ wrapShapeResult(TextShapeResult lineShape, int wrappingWidth,
       for (ShapedGlyphInfo &glyph : cluster.glyphs) {
         glyph.clusterIndex -= lineBegin;
       }
-      line.text += cluster.text;
       line.clusters.push_back(std::move(cluster));
 
       FallbackTraceEntry &trace = lineShape.fallbackTrace[index];
@@ -1177,6 +1392,7 @@ wrapShapeResult(TextShapeResult lineShape, int wrappingWidth,
     }
     sourceLineBegin = sourceLineEnd;
 
+    paragraph.applyVisualOrder(line, firstByte);
     line.summary = summarizeShape(line);
     line.diagnosticsSummary =
         buildDiagnosticsSummary(line.diagnostics, line.summary);
@@ -1301,14 +1517,52 @@ buildCaretBoundaries(const TextLineLayout &line) {
     return boundaries;
   }
 
-  const TextClusterLayout &firstCluster = line.clusters.front();
-  boundaries.push_back(
-      {firstCluster.beginByteOffset, firstCluster.xMin, 0U, true});
+  const auto append = [&](TextCaretBoundary boundary) {
+    if (boundaries.empty() || boundaries.back().x != boundary.x ||
+        boundaries.back().byteOffset != boundary.byteOffset) {
+      boundaries.push_back(boundary);
+    }
+  };
   for (std::size_t clusterIndex = 0; clusterIndex < line.clusters.size();
        ++clusterIndex) {
     const TextClusterLayout &cluster = line.clusters[clusterIndex];
-    boundaries.push_back({cluster.endByteOffset, cluster.xMax,
-                          static_cast<std::uint32_t>(clusterIndex), false});
+    const auto owner = static_cast<std::uint32_t>(clusterIndex);
+    const bool rtl = cluster.rightToLeft;
+    append({rtl ? cluster.endByteOffset : cluster.beginByteOffset,
+            cluster.xMin, owner, !rtl});
+    // A shaping cluster may contain several editing graphemes, for
+    // example an ffi ligature. Preserve each logical deletion boundary.
+    const auto clusterTextView = std::string_view(line.text).substr(
+        cluster.beginByteOffset - line.sourceByteOffset,
+        cluster.endByteOffset - cluster.beginByteOffset);
+    const auto oldSize = boundaries.size();
+    if (clusterTextView.size() > 1) {
+      utf8proc_int32_t previous = 0;
+      utf8proc_int32_t state = 0;
+      for (std::size_t at = 0; at < clusterTextView.size();) {
+        utf8proc_int32_t scalar;
+        const auto count = utf8proc_iterate(
+            reinterpret_cast<const utf8proc_uint8_t *>(clusterTextView.data() + at),
+            static_cast<utf8proc_ssize_t>(clusterTextView.size() - at), &scalar);
+        if (count <= 0) break;
+        if (at != 0 && utf8proc_grapheme_break_stateful(previous, scalar, &state)) {
+          boundaries.push_back({cluster.beginByteOffset + at, 0.0F,
+                                static_cast<std::uint32_t>(clusterIndex), false});
+        }
+        previous = scalar;
+        at += static_cast<std::size_t>(count);
+      }
+    }
+    const auto interiorCount = boundaries.size() - oldSize;
+    for (std::size_t i = 0; i < interiorCount; ++i) {
+      const float fraction = static_cast<float>(i + 1) /
+                             static_cast<float>(interiorCount + 1);
+      boundaries[oldSize + i].x =
+          std::lerp(cluster.xMin, cluster.xMax, rtl ? 1.0F - fraction : fraction);
+    }
+    if (rtl) std::reverse(boundaries.begin() + oldSize, boundaries.end());
+    append({rtl ? cluster.beginByteOffset : cluster.endByteOffset,
+            cluster.xMax, owner, rtl});
   }
   return boundaries;
 }
@@ -1502,8 +1756,9 @@ public:
     }
     TextShapeResult result;
     result.text = std::string(text);
+    const BidiParagraph bidi(text);
     std::vector<ResolvedShapedCluster> shapedClusters =
-        shapeClusters(layoutContext, text, result.diagnostics, result.metrics);
+        shapeClusters(layoutContext, text, bidi, result.diagnostics, result.metrics);
     result.fallbackTrace = makeFallbackTrace(shapedClusters, text);
     result.clusters.reserve(shapedClusters.size());
     for (std::size_t clusterIndex = 0; clusterIndex < shapedClusters.size();
@@ -1533,6 +1788,7 @@ public:
       }
       result.clusters.push_back(std::move(shapedCluster));
     }
+    bidi.applyVisualOrder(result, 0);
     RASTER_RECORD(Clusters, calls, result.clusters.size());
     result.summary = summarizeShape(result);
     result.diagnosticsSummary =
@@ -1640,6 +1896,7 @@ public:
     RASTER_SCOPE(RasterLine);
     TextRasterResult result;
     result.text = shape.text;
+    result.sourceByteOffset = shape.sourceByteOffset;
     result.diagnostics = shape.diagnostics;
     result.fallbackTrace = shape.fallbackTrace;
     result.glyphs.reserve(shape.clusters.size());
@@ -1649,11 +1906,14 @@ public:
     int penX = 0;
     for (std::size_t clusterIndex = 0; clusterIndex < shape.clusters.size();
          ++clusterIndex) {
-      const ShapedCluster &cluster = shape.clusters[clusterIndex];
+      const auto logical = shape.visualClusterOrder.empty()
+          ? clusterIndex : shape.visualClusterOrder[clusterIndex];
+      const ShapedCluster &cluster = shape.clusters[logical];
       const int clusterAdvance = computeClusterAdvance(cluster);
       TextClusterLayout clusterLayout;
       clusterLayout.beginByteOffset = cluster.beginByteOffset;
       clusterLayout.endByteOffset = cluster.endByteOffset;
+      clusterLayout.rightToLeft = cluster.rightToLeft;
       clusterLayout.xMin = static_cast<float>(penX);
       clusterLayout.xMax = static_cast<float>(penX + clusterAdvance);
       clusterLayout.glyphBegin =
@@ -1812,6 +2072,7 @@ public:
     RASTER_SCOPE(LayoutLine);
     TextLineLayout result;
     result.text = raster.text;
+    result.sourceByteOffset = raster.sourceByteOffset;
     result.clusters = raster.clusters;
     result.metrics = raster.metrics;
     result.summary = raster.summary;
@@ -1839,6 +2100,9 @@ public:
       result.glyphs.push_back(std::move(glyph));
     }
     result.summary = summarizeLayout(result);
+    result.hasRightToLeftClusters = std::any_of(
+        result.clusters.begin(), result.clusters.end(),
+        [](const TextClusterLayout &cluster) { return cluster.rightToLeft; });
     result.caretBoundaries = buildCaretBoundaries(result);
     result.diagnosticsSummary =
         buildDiagnosticsSummary(result.diagnostics, result.summary);
@@ -2078,6 +2342,7 @@ private:
 
   [[nodiscard]] std::vector<ResolvedShapedCluster>
   shapeClusters(const TextLayoutContext &layoutContext, std::string_view text,
+                const BidiParagraph &bidi,
                 std::vector<Diagnostic> &diagnostics,
                 LineMetrics &metrics) const {
     const FontFallbackChain fallbackChain = resolveFallbackChain(layoutContext);
@@ -2135,6 +2400,17 @@ private:
               &m_context.getFont(candidate.path, layoutContext.pixelSize);
         }
         attemptedFonts.push_back(candidate.path);
+        if (cluster.m_codePoints.size() == 1 && cluster.m_codePoints[0] >= 0x20 &&
+            cluster.m_codePoints[0] <= 0x7e) {
+          hb_codepoint_t nominal = 0;
+          if (hb_font_get_nominal_glyph(candidate.font->m_hbFont.get(),
+                                        cluster.m_codePoints[0], &nominal)) {
+            selectedFont = candidate.font;
+            selectedIndex = i;
+            break;
+          }
+          continue;
+        }
         shapedGlyphs = shapeTextCluster(*candidate.font, cluster);
         if (std::all_of(shapedGlyphs.begin(), shapedGlyphs.end(),
                         [](const ShapedGlyph &glyph) {
@@ -2172,7 +2448,6 @@ private:
         diagnostics.push_back(std::move(diagnostic));
       }
 
-      penX += computeShapedAdvance(shapedGlyphs);
       const bool isColor =
           clusterUsesColorRendering(*selectedFont, shapedGlyphs);
       resolvedClusters.push_back({std::move(cluster), std::move(shapedGlyphs),
@@ -2184,6 +2459,10 @@ private:
       }
     }
 
+    resolvedClusters = shapeContextualRuns(std::move(resolvedClusters), text, bidi);
+    for (const auto &cluster : resolvedClusters) {
+      penX += computeShapedAdvance(cluster.shapedGlyphs);
+    }
     metrics = buildLineMetrics({}, usedFonts, layoutContext.pixelSize, penX);
     return resolvedClusters;
   }
@@ -4627,6 +4906,20 @@ TextHitTestResult caretForByteOffset(const TextLineLayout &line,
   if (boundaries.empty()) {
     return {};
   }
+  if (line.hasRightToLeftClusters) {
+    const auto distance = [byteOffset](const auto &boundary) {
+      return boundary.byteOffset > byteOffset
+          ? boundary.byteOffset - byteOffset : byteOffset - boundary.byteOffset;
+    };
+    const auto chosen = std::min_element(
+        boundaries.begin(), boundaries.end(), [&](const auto &a, const auto &b) {
+          if (distance(a) != distance(b)) return distance(a) < distance(b);
+          if (a.byteOffset != b.byteOffset) return a.byteOffset < b.byteOffset;
+          return a.leading && !b.leading;
+        });
+    return {chosen->byteOffset,
+            static_cast<std::uint32_t>(chosen - boundaries.begin()), chosen->x};
+  }
   if (byteOffset <= boundaries.front().byteOffset) {
     return {boundaries.front().byteOffset, 0U, boundaries.front().x};
   }
@@ -4680,16 +4973,44 @@ selectionRectsForByteRange(const TextLineLayout &line,
   }
   const TextHitTestResult begin = caretForByteOffset(line, beginByteOffset);
   const TextHitTestResult end = caretForByteOffset(line, endByteOffset);
-  if (begin.byteOffset == end.byteOffset || begin.caretX == end.caretX) {
-    return {};
-  }
-
-  const float x = std::min(begin.caretX, end.caretX);
-  const float right = std::max(begin.caretX, end.caretX);
+  if (begin.byteOffset == end.byteOffset) return {};
   const float height = static_cast<float>(
       std::max(1, std::max(line.metrics.ascent + line.metrics.descent,
                            static_cast<int>(line.metrics.pixelSize))));
-  return {{x, 0.0F, right - x, height}};
+  if (!line.hasRightToLeftClusters) {
+    const float x = std::min(begin.caretX, end.caretX);
+    const float right = std::max(begin.caretX, end.caretX);
+    if (right <= x) return {};
+    return {{x, 0.0F, right - x, height}};
+  }
+
+  std::vector<TextSelectionRect> result;
+  const auto boundaries = caretBoundaries(line);
+  for (std::size_t i = 0; i < line.clusters.size(); ++i) {
+    const auto &cluster = line.clusters[i];
+    const auto start = std::max(begin.byteOffset, cluster.beginByteOffset);
+    const auto finish = std::min(end.byteOffset, cluster.endByteOffset);
+    if (start >= finish) continue;
+    const auto position = [&](std::size_t byte) {
+      if (byte == cluster.beginByteOffset)
+        return cluster.rightToLeft ? cluster.xMax : cluster.xMin;
+      if (byte == cluster.endByteOffset)
+        return cluster.rightToLeft ? cluster.xMin : cluster.xMax;
+      const auto it = std::find_if(boundaries.begin(), boundaries.end(), [=](const auto &b) {
+        return b.clusterIndex == i && b.byteOffset == byte;
+      });
+      return it != boundaries.end() ? it->x : cluster.xMin;
+    };
+    const float a = position(start), b = position(finish);
+    const float left = std::min(a, b), right = std::max(a, b);
+    if (left >= right) continue;
+    if (!result.empty() && left <= result.back().x + result.back().width) {
+      result.back().width = right - result.back().x;
+    } else {
+      result.push_back({left, 0.0F, right - left, height});
+    }
+  }
+  return result;
 }
 
 std::vector<TextSelectionRect>

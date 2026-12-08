@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -121,6 +122,87 @@ int main() {
   const doku::text::PreparedTextLine zwj =
       textSystem.prepareLine(atlas, "👨‍👩‍👧");
   requireOffsets(zwj, {0U, 18U});
+
+  const doku::text::PreparedTextLine combining =
+      textSystem.prepareLine(atlas, "e\xCC\x81");
+  requireOffsets(combining, {0U, 3U});
+  require(doku::text::caretForByteOffset(combining, 1U).byteOffset == 0U,
+          "combining mark exposed an internal edit boundary");
+
+  const char *inter = "fonts/Inter/Inter-VariableFont_opsz,wght.ttf";
+  if (std::filesystem::exists(inter)) {
+    doku::text::FontFallbackChain interChain;
+    interChain.textFonts = {inter};
+    doku::text::TextAtlasOptions interOptions;
+    interOptions.fontChainId = textSystem.registerFontFallbackChain(interChain);
+    interOptions.pixelSize = 96;
+    auto interAtlas = textSystem.createAtlas(interOptions);
+    const auto kerned = textSystem.prepareLine(interAtlas, "AV");
+    const auto a = textSystem.prepareLine(interAtlas, "A");
+    const auto v = textSystem.prepareLine(interAtlas, "V");
+    require(kerned.layout.metrics.lineWidth <
+                a.layout.metrics.lineWidth + v.layout.metrics.lineWidth,
+            "contextual shaping did not apply Latin kerning");
+    const auto ligature = textSystem.prepareLine(interAtlas, "office");
+    requireOffsets(ligature, {0U, 1U, 2U, 3U, 4U, 5U, 6U});
+  }
+
+#ifdef _WIN32
+  if (const char *windows = std::getenv("WINDIR")) {
+    const auto font = std::filesystem::path(windows) / "Fonts" / "arial.ttf";
+    if (std::filesystem::exists(font)) {
+      doku::text::FontFallbackChain bidiChain;
+      bidiChain.textFonts = {font.string()};
+      doku::text::TextAtlasOptions bidiOptions;
+      bidiOptions.fontChainId = textSystem.registerFontFallbackChain(bidiChain);
+      bidiOptions.pixelSize = 48;
+      auto bidiAtlas = textSystem.createAtlas(bidiOptions);
+      const auto hebrew = textSystem.prepareLine(bidiAtlas, "\xD7\x90\xD7\x91\xD7\x92");
+      requireOffsets(hebrew, {6U, 4U, 2U, 0U});
+      requireMonotonicCaretX(hebrew);
+      const auto bidi = textSystem.prepareLine(
+          bidiAtlas, "ABC \xD7\x90\xD7\x91\xD7\x92 DEF");
+      requireMonotonicCaretX(bidi);
+      unsigned offsetFour = 0;
+      float left = -1.0F, right = -1.0F;
+      for (const auto &boundary : doku::text::caretBoundaries(bidi)) {
+        if (boundary.byteOffset == 4U) {
+          if (offsetFour++ == 0) left = boundary.x;
+          else right = boundary.x;
+        }
+      }
+      require(offsetFour == 2 && left < right,
+              "mixed direction lost the two visual positions of a split caret");
+      require(doku::text::selectionRectsForByteRange(bidi, 2U, 8U).size() == 2,
+              "logical selection across an RTL boundary must be disjoint");
+      const auto arabic = textSystem.prepareLine(
+          bidiAtlas, "\xD8\xB3\xD9\x84\xD8\xA7\xD9\x85");
+      const auto isolated = textSystem.prepareLine(bidiAtlas, "\xD8\xB3");
+      require(!isolated.layout.glyphs.empty() && !arabic.layout.glyphs.empty() &&
+                  arabic.layout.glyphs.back().glyphId !=
+                      isolated.layout.glyphs.back().glyphId,
+              "Arabic shaping did not apply a contextual form");
+      const auto hangulFont = std::filesystem::path(windows) / "Fonts" / "malgun.ttf";
+      if (std::filesystem::exists(hangulFont)) {
+        bidiChain.textFonts = {hangulFont.string()};
+        bidiOptions.fontChainId = textSystem.registerFontFallbackChain(bidiChain);
+        auto hangulAtlas = textSystem.createAtlas(bidiOptions);
+        const auto jamo = textSystem.prepareLine(
+            hangulAtlas, "\xE1\x84\x92\xE1\x85\xA1\xE1\x86\xAB");
+        requireOffsets(jamo, {0U, 9U});
+        doku::text::DokuTextContext context;
+        doku::text::DokuText renderer(context);
+        doku::text::TextLayoutContext request;
+        request.fallbackChain = bidiChain;
+        const auto shaped = renderer.shapeLine(
+            request, "\xE1\x84\x92\xE1\x85\xA1\xE1\x86\xAB");
+        require(shaped.clusters.size() == 1U &&
+                    shaped.clusters.front().glyphs.size() == 1U,
+                "decomposed Hangul did not shape into a single syllable glyph");
+      }
+    }
+  }
+#endif
 
   bool rejectedOverlong = false;
   try {

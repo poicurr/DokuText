@@ -654,7 +654,8 @@ void test_composed_cluster_identity() {
   chain.textFonts = {TEXT_FONT};
   const FontChainId font = system.registerFontFallbackChain(chain);
   TextAtlas atlas(makeAtlasOptions(font));
-  const std::string text = "A A\u200DB";
+  // x plus acute is a single editing grapheme with two shaped glyphs.
+  const std::string text = "x x\u0301";
   const auto plan = system.buildTextAtlasAppendPlan(atlas, text);
   check(plan.candidates.size() == 3 &&
             plan.candidates.front().glyphId == plan.candidates.back().glyphId &&
@@ -669,8 +670,8 @@ void test_composed_cluster_identity() {
         "probing a registered composition reported an atlas miss");
   const auto reused = system.prepareLine(atlas, text);
   check(reused.atlasUpdate.updatedEntries.empty() &&
-            reused.layout.glyphs.back().glyph.image.width >
-                reused.layout.glyphs.front().glyph.image.width,
+            reused.layout.glyphs.back().glyph.image.height >
+                reused.layout.glyphs.front().glyph.image.height,
         "reuse substituted the first component image for its composition");
 }
 

@@ -55,6 +55,27 @@ option(DOKU_TEXT_ENABLE_PNG_IO
 
 find_package(Freetype REQUIRED)
 find_package(harfbuzz CONFIG REQUIRED)
+include(FetchContent)
+
+# Keep Unicode data private to the text backend and consistent across hosts.
+# The pinned libraries are compiled in; game exports need no extra DLLs.
+function(doku_text_add_unicode_libraries)
+  if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif()
+  set(BUILD_SHARED_LIBS OFF)
+  set(BUILD_TESTING OFF)
+  FetchContent_Declare(doku_text_sheenbidi
+    URL https://github.com/Tehreer/SheenBidi/archive/v3.0.0.tar.gz
+    URL_HASH SHA256=86c56014034739ba39a24c23eb00323b0bf6f737354f665786015fca842af786)
+  FetchContent_Declare(doku_text_utf8proc
+    URL https://github.com/JuliaLang/utf8proc/archive/v2.12.0.tar.gz
+    URL_HASH SHA256=f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111)
+  FetchContent_MakeAvailable(doku_text_sheenbidi doku_text_utf8proc)
+  set(DOKU_TEXT_UNICODE_SOURCE_DIRS
+    "${doku_text_sheenbidi_SOURCE_DIR};${doku_text_utf8proc_SOURCE_DIR}" PARENT_SCOPE)
+endfunction()
+doku_text_add_unicode_libraries()
 if (DOKU_TEXT_ENABLE_PNG_IO)
   find_package(PNG REQUIRED)
 endif()
@@ -72,6 +93,14 @@ if (DOKU_TEXT_ENABLE_PNG_IO)
   )
 endif()
 add_library(DokuText::DokuText ALIAS DokuText)
+list(GET DOKU_TEXT_UNICODE_SOURCE_DIRS 0 DOKU_TEXT_SHEEN_BIDI_SOURCE)
+list(GET DOKU_TEXT_UNICODE_SOURCE_DIRS 1 DOKU_TEXT_UTF8PROC_SOURCE)
+configure_file("${DOKU_TEXT_SHEEN_BIDI_SOURCE}/LICENSE"
+  "${CMAKE_CURRENT_BINARY_DIR}/unicode-notices/SheenBidi-LICENSE.txt" COPYONLY)
+configure_file("${DOKU_TEXT_UTF8PROC_SOURCE}/LICENSE.md"
+  "${CMAKE_CURRENT_BINARY_DIR}/unicode-notices/utf8proc-LICENSE.md" COPYONLY)
+set_property(TARGET DokuText PROPERTY DOKU_TEXT_UNICODE_NOTICES
+  "${CMAKE_CURRENT_BINARY_DIR}/unicode-notices/SheenBidi-LICENSE.txt;${CMAKE_CURRENT_BINARY_DIR}/unicode-notices/utf8proc-LICENSE.md")
 
 target_include_directories(DokuText
   PUBLIC
@@ -83,6 +112,7 @@ target_include_directories(DokuText
 target_link_libraries(DokuText PUBLIC
   Freetype::Freetype
   harfbuzz::harfbuzz
+  PRIVATE utf8proc::utf8proc SheenBidi::SheenBidi
 )
 if (DOKU_TEXT_ENABLE_PNG_IO)
   target_link_libraries(DokuText PUBLIC PNG::PNG)
@@ -141,6 +171,8 @@ install(TARGETS DokuText EXPORT DokuTextTargets
   RUNTIME DESTINATION bin
 )
 install(DIRECTORY include/ DESTINATION include)
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/unicode-notices/"
+  DESTINATION share/licenses/DokuText)
 install(EXPORT DokuTextTargets
   FILE DokuTextTargets.cmake
   NAMESPACE DokuText::

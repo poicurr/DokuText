@@ -131,6 +131,7 @@ struct ShapedCluster {
   std::string fontPath;
   FontRole requestedRole = static_cast<FontRole>(0);
   bool fallbackApplied = false;
+  bool rightToLeft = false;
 };
 
 struct FallbackTraceEntry {
@@ -154,6 +155,10 @@ struct TextShapeResult {
   DiagnosticsSummary diagnosticsSummary;
   std::vector<FallbackTraceEntry> fallbackTrace;
   std::vector<Diagnostic> diagnostics;
+  // Empty for a line whose visual order matches the logical cluster order.
+  std::vector<std::size_t> visualClusterOrder;
+  // Start of this visual line in its unwrapped UTF-8 source line.
+  std::size_t sourceByteOffset = 0;
 };
 
 struct TextClusterLayout {
@@ -163,6 +168,7 @@ struct TextClusterLayout {
   float xMax = 0.0F;
   std::uint32_t glyphBegin = 0;
   std::uint32_t glyphEnd = 0;
+  bool rightToLeft = false;
 };
 
 struct TextCaretBoundary {
@@ -207,6 +213,8 @@ struct TextRasterResult {
   DiagnosticsSummary diagnosticsSummary;
   std::vector<FallbackTraceEntry> fallbackTrace;
   std::vector<Diagnostic> diagnostics;
+  // Start of this visual line in its unwrapped UTF-8 source line.
+  std::size_t sourceByteOffset = 0;
 };
 
 struct MultiLineShapeResult {
@@ -243,6 +251,9 @@ struct TextLineLayout {
   DiagnosticsSummary diagnosticsSummary;
   std::vector<FallbackTraceEntry> fallbackTrace;
   std::vector<Diagnostic> diagnostics;
+  bool hasRightToLeftClusters = false;
+  // Start of this visual line in its unwrapped UTF-8 source line.
+  std::size_t sourceByteOffset = 0;
 };
 
 struct TextDrawRun {
