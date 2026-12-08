@@ -129,6 +129,11 @@ int main() {
   require(doku::text::caretForByteOffset(combining, 1U).byteOffset == 0U,
           "combining mark exposed an internal edit boundary");
 
+  const auto missing =
+      textSystem.prepareLine(atlas, "A\xF4\x8F\xBF\xBE\xF4\x8F\xBF\xBF" "B");
+  requireOffsets(missing, {0U, 1U, 5U, 9U, 10U});
+  requireMonotonicCaretX(missing);
+
   const char *inter = "fonts/Inter/Inter-VariableFont_opsz,wght.ttf";
   if (std::filesystem::exists(inter)) {
     doku::text::FontFallbackChain interChain;
@@ -157,6 +162,24 @@ int main() {
       bidiOptions.fontChainId = textSystem.registerFontFallbackChain(bidiChain);
       bidiOptions.pixelSize = 48;
       auto bidiAtlas = textSystem.createAtlas(bidiOptions);
+      if (std::filesystem::exists(inter)) {
+        doku::text::DokuTextContext context;
+        doku::text::DokuText renderer(context);
+        doku::text::TextLayoutContext request;
+        request.fallbackChain.textFonts = {inter, font.string()};
+        const auto mixedFonts = renderer.shapeLine(request, "\xD7\x90(");
+        const auto mirrored = renderer.shapeLine(request, ")");
+        require(mixedFonts.clusters.size() == 2 &&
+                    mixedFonts.clusters[0].fontPath == font.string() &&
+                    mixedFonts.clusters[1].fontPath == inter,
+                "RTL regression did not split parentheses into a separate font run");
+        require(mixedFonts.clusters[1].glyphs.size() == 1 &&
+                    mirrored.clusters.size() == 1 &&
+                    mirrored.clusters[0].glyphs.size() == 1 &&
+                    mixedFonts.clusters[1].glyphs[0].glyphId ==
+                        mirrored.clusters[0].glyphs[0].glyphId,
+                "isolated RTL parenthesis did not use its mirrored glyph");
+      }
       const auto hebrew = textSystem.prepareLine(bidiAtlas, "\xD7\x90\xD7\x91\xD7\x92");
       requireOffsets(hebrew, {6U, 4U, 2U, 0U});
       requireMonotonicCaretX(hebrew);

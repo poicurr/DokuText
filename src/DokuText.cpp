@@ -362,7 +362,8 @@ clusterText(const std::vector<std::uint32_t> &codePoints) {
 }
 
 [[nodiscard]] std::vector<ShapedGlyph>
-shapeTextCluster(FontContext &font, const TextCluster &cluster) {
+shapeTextCluster(FontContext &font, const TextCluster &cluster,
+                 hb_direction_t direction = HB_DIRECTION_INVALID) {
   hb_buffer_t *hbBufferRaw = hb_buffer_create();
   if (hbBufferRaw == nullptr) {
     throw std::runtime_error("Failed to create hb_buffer_t");
@@ -375,6 +376,10 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster) {
   hb_buffer_add_codepoints(hbBuffer.get(), cluster.m_codePoints.data(), count,
                            0, count);
   hb_buffer_guess_segment_properties(hbBuffer.get());
+  if (direction != HB_DIRECTION_INVALID &&
+      hb_buffer_get_direction(hbBuffer.get()) != direction) {
+    hb_buffer_set_direction(hbBuffer.get(), direction);
+  }
   hb_shape(font.m_hbFont.get(), hbBuffer.get(), nullptr, 0);
 
   const unsigned int glyphCount = hb_buffer_get_length(hbBuffer.get());
@@ -1013,7 +1018,12 @@ private:
     throw std::bad_alloc();
   }
   for (std::size_t begin = 0; begin < clusters.size();) {
+    if (clusters[begin].font == nullptr) {
+      result.push_back(std::move(clusters[begin++]));
+      continue;
+    }
     const auto level = bidi.levelAt(clusters[begin].cluster.m_beginByteOffset);
+    const auto direction = (level & 1) ? HB_DIRECTION_RTL : HB_DIRECTION_LTR;
     const auto sameFont = [&](std::size_t i) {
       return bidi.levelAt(clusters[i].cluster.m_beginByteOffset) == level &&
              clusters[i].font == clusters[begin].font &&
@@ -1036,7 +1046,8 @@ private:
       for (auto i = begin; i < end; ++i) {
         auto &cluster = clusters[i];
         if (cluster.shapedGlyphs.empty()) {
-          cluster.shapedGlyphs = shapeTextCluster(*cluster.font, cluster.cluster);
+          cluster.shapedGlyphs =
+              shapeTextCluster(*cluster.font, cluster.cluster, direction);
           cluster.isColorGlyph =
               clusterUsesColorRendering(*cluster.font, cluster.shapedGlyphs);
         }
@@ -1056,8 +1067,8 @@ private:
     const auto endByte = clusters[end - 1].cluster.m_endByteOffset;
     hb_buffer_reset(buffer.get());
     hb_buffer_set_cluster_level(buffer.get(), HB_BUFFER_CLUSTER_LEVEL_MONOTONE_GRAPHEMES);
-    const bool rtl = (level & 1) != 0;
-    hb_buffer_set_direction(buffer.get(), rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+    const bool rtl = direction == HB_DIRECTION_RTL;
+    hb_buffer_set_direction(buffer.get(), direction);
     hb_buffer_set_script(buffer.get(), script);
     hb_buffer_set_language(buffer.get(), hb_language_get_default());
     hb_buffer_add_utf8(buffer.get(), text.data(), static_cast<int>(text.size()),
@@ -1310,7 +1321,9 @@ void appendUniqueFont(std::vector<std::string> &fonts,
   LineSummary summary;
   summary.clusterCount = shape.clusters.size();
   for (const ShapedCluster &cluster : shape.clusters) {
-    appendUniqueFont(summary.usedFonts, cluster.fontPath);
+    if (!cluster.fontPath.empty()) {
+      appendUniqueFont(summary.usedFonts, cluster.fontPath);
+    }
     if (cluster.fallbackApplied) {
       ++summary.fallbackCount;
     }
@@ -1353,6 +1366,7 @@ wrapShapeResult(TextShapeResult lineShape, int wrappingWidth,
   const BidiParagraph paragraph(lineShape.text);
   std::size_t lineBegin = 0;
   std::size_t diagnosticIndex = 0;
+  std::size_t traceIndex = 0;
   std::size_t sourceLineBegin = 0;
   int currentWidth = 0;
   const auto appendLine = [&](std::size_t endCluster) {
@@ -1374,9 +1388,12 @@ wrapShapeResult(TextShapeResult lineShape, int wrappingWidth,
       }
       line.clusters.push_back(std::move(cluster));
 
-      FallbackTraceEntry &trace = lineShape.fallbackTrace[index];
-      trace.clusterIndex -= lineBegin;
-      line.fallbackTrace.push_back(std::move(trace));
+      if (traceIndex < lineShape.fallbackTrace.size() &&
+          lineShape.fallbackTrace[traceIndex].clusterIndex == index) {
+        auto &trace = lineShape.fallbackTrace[traceIndex++];
+        trace.clusterIndex -= lineBegin;
+        line.fallbackTrace.push_back(std::move(trace));
+      }
     }
 
     const std::size_t sourceLineEnd =
@@ -1403,7 +1420,7 @@ wrapShapeResult(TextShapeResult lineShape, int wrappingWidth,
        ++clusterIndex) {
     const int clusterWidth =
         computeClusterAdvance(lineShape.clusters[clusterIndex]);
-    if (clusterIndex > lineBegin &&
+    if (clusterWidth > 0 && clusterIndex > lineBegin &&
         currentWidth + clusterWidth > wrappingWidth) {
       appendLine(clusterIndex);
       lineBegin = clusterIndex;
@@ -1423,17 +1440,17 @@ makeFallbackTrace(const std::vector<ResolvedShapedCluster> &clusters,
   for (std::size_t clusterIndex = 0; clusterIndex < clusters.size();
        ++clusterIndex) {
     const ResolvedShapedCluster &cluster = clusters[clusterIndex];
+    if (cluster.font == nullptr) continue;
     FallbackTraceEntry entry;
     entry.lineIndex = 0;
     entry.clusterIndex = clusterIndex;
     entry.requestedRole = cluster.requestedRole;
     entry.fallbackApplied = cluster.fallbackApplied;
-    entry.resolved = cluster.font != nullptr;
+    entry.resolved = true;
     entry.isColorGlyph = cluster.isColorGlyph;
     entry.clusterText = cluster.cluster.sourceText(text);
     entry.codePoints = cluster.cluster.m_codePoints;
-    entry.selectedFontPath =
-        cluster.font != nullptr ? cluster.font->m_path : "";
+    entry.selectedFontPath = cluster.font->m_path;
     entry.attemptedFonts = cluster.attemptedFonts;
     trace.push_back(std::move(entry));
   }
@@ -1772,7 +1789,9 @@ public:
       shapedCluster.beginByteOffset = cluster.cluster.m_beginByteOffset;
       shapedCluster.endByteOffset = cluster.cluster.m_endByteOffset;
       shapedCluster.codePoints = std::move(cluster.cluster.m_codePoints);
-      shapedCluster.fontPath = cluster.font->m_path;
+      if (cluster.font != nullptr) {
+        shapedCluster.fontPath = cluster.font->m_path;
+      }
       shapedCluster.requestedRole = cluster.requestedRole;
       shapedCluster.fallbackApplied = cluster.fallbackApplied;
       shapedCluster.glyphs.reserve(cluster.shapedGlyphs.size());
@@ -1929,7 +1948,7 @@ public:
         glyph.handle = clusterGlyphHandle(cluster, context);
       }
       glyph.glyph.advance = clusterAdvance;
-      if (fetchImage(cluster, glyph, result.diagnostics)) {
+      if (!cluster.fontPath.empty() && fetchImage(cluster, glyph, result.diagnostics)) {
         if (context.verifyMetrics) {
           int yAdvance = 0;
           for (const ShapedGlyphInfo &shaped : cluster.glyphs) {
@@ -2385,6 +2404,9 @@ private:
     for (std::size_t clusterIndex = 0; clusterIndex < clusters.size();
          ++clusterIndex) {
       TextCluster &cluster = clusters[clusterIndex];
+      const auto direction = (bidi.levelAt(cluster.m_beginByteOffset) & 1)
+                                 ? HB_DIRECTION_RTL
+                                 : HB_DIRECTION_LTR;
       const FontRole requestedRole = pickRequestedRole(cluster);
       auto &candidates =
           requestedRole == FontRole::Emoji ? emojiCandidates : textCandidates;
@@ -2400,7 +2422,8 @@ private:
               &m_context.getFont(candidate.path, layoutContext.pixelSize);
         }
         attemptedFonts.push_back(candidate.path);
-        if (cluster.m_codePoints.size() == 1 && cluster.m_codePoints[0] >= 0x20 &&
+        if (direction == HB_DIRECTION_LTR && cluster.m_codePoints.size() == 1 &&
+            cluster.m_codePoints[0] >= 0x20 &&
             cluster.m_codePoints[0] <= 0x7e) {
           hb_codepoint_t nominal = 0;
           if (hb_font_get_nominal_glyph(candidate.font->m_hbFont.get(),
@@ -2411,7 +2434,7 @@ private:
           }
           continue;
         }
-        shapedGlyphs = shapeTextCluster(*candidate.font, cluster);
+        shapedGlyphs = shapeTextCluster(*candidate.font, cluster, direction);
         if (std::all_of(shapedGlyphs.begin(), shapedGlyphs.end(),
                         [](const ShapedGlyph &glyph) {
                           return glyph.m_glyphId != 0;
@@ -2433,6 +2456,10 @@ private:
         diagnostic.fontPath =
             attemptedFonts.empty() ? std::string() : attemptedFonts.back();
         diagnostics.push_back(std::move(diagnostic));
+        // Retain the original grapheme in layout even when it draws nothing.
+        resolvedClusters.push_back({std::move(cluster), {}, nullptr,
+                                    requestedRole, std::move(attemptedFonts),
+                                    clusterIndex, false, false});
         continue;
       }
 
