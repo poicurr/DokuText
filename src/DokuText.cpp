@@ -405,6 +405,8 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster,
   return shapedGlyphs;
 }
 
+[[nodiscard]] GlyphSurface renderBitmapSlot(FT_GlyphSlot slot);
+
 [[nodiscard]] GlyphSurface renderMonochromeGlyph(FT_Face face,
                                                  hb_codepoint_t glyphId) {
   if (RASTER_TIME(OutlineLoad, FT_Load_Glyph(face, glyphId, FT_LOAD_DEFAULT)) !=
@@ -419,35 +421,9 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster,
     throw std::runtime_error("FT_Render_Glyph failed");
   }
 
-  const FT_GlyphSlot slot = face->glyph;
-  GlyphSurface surface;
-  const int width = static_cast<int>(slot->bitmap.width);
-  const int height = static_cast<int>(slot->bitmap.rows);
-  RASTER_SCOPE(BitmapExpand, width, height, 4);
-  surface.m_image.resize(width, height);
-  surface.m_image.clear(0, 0, 0, 0);
-  surface.m_bearingX = slot->bitmap_left;
-  surface.m_bearingY = slot->bitmap_top;
-  surface.m_advance = static_cast<int>(
-      std::lround(static_cast<double>(slot->advance.x) / 64.0));
-
-  auto &rgba = surface.m_image.rgba();
-  for (int y = 0; y < height; ++y) {
-    const auto *srcRow =
-        slot->bitmap.buffer + static_cast<std::size_t>(y) * slot->bitmap.pitch;
-    for (int x = 0; x < width; ++x) {
-      const uint8_t alpha = srcRow[x];
-      const std::size_t pixelIndex =
-          (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
-           static_cast<std::size_t>(x)) *
-          4U;
-      rgba[pixelIndex + 0U] = 255U;
-      rgba[pixelIndex + 1U] = 255U;
-      rgba[pixelIndex + 2U] = 255U;
-      rgba[pixelIndex + 3U] = alpha;
-    }
-  }
-  return surface;
+  // FreeType may keep a packed bitmap from an embedded strike even when
+  // FT_RENDER_MODE_NORMAL was requested. Decode the actual slot format.
+  return renderBitmapSlot(face->glyph);
 }
 
 [[nodiscard]] GlyphSurface renderBitmapSlot(const FT_GlyphSlot slot) {
