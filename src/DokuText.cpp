@@ -3737,8 +3737,15 @@ encodeSeedText(const std::vector<std::uint32_t> &codePoints,
   std::string text;
   for (std::uint32_t codePoint : codePoints) {
     text += encodeUtf8(codePoint);
+    // ASCII ranges are individual glyph requests. Shaping the sorted alphabet
+    // as a word can substitute contextual alternates for the standalone forms.
+    if (codePoint >= 0x20U && codePoint <= 0x7EU)
+      text += '\n';
   }
   for (const std::string &seedText : texts) {
+    // Keep context inside each sample, never across unrelated samples.
+    if (!text.empty() && text.back() != '\n')
+      text += '\n';
     text += seedText;
   }
   return text;

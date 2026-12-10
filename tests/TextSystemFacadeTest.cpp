@@ -59,6 +59,45 @@ int main() {
             << paragraph.submission.compatibility.materialKindsUsed.size()
             << '\n';
 
+  // Adjacent ASCII characters can select contextual alternates in Moralerspace.
+  // The preset must also cover every character typed on its own, without a
+  // dynamic append. Explicit seed strings must retain their own shaping.
+  atlasOptions.pixelSize = 16;
+  auto ascii = textSystem.createAtlas(atlasOptions);
+  doku::text::TextSeedRequest seed;
+  seed.presets = {doku::text::TextSeedPreset::Ascii};
+  seed.texts = {"!=", "LMN"};
+  (void)textSystem.seedAtlas(ascii, seed);
+  doku::text::TextAtlasBakeRequest bake;
+  bake.fontChainId = fontChainId;
+  bake.pixelSize = atlasOptions.pixelSize;
+  bake.atlasContext = atlasOptions.atlasContext;
+  bake.seedPresets = seed.presets;
+  bake.seedTexts = seed.texts;
+  const auto baked = textSystem.bakeTextAtlas(bake);
+  doku::text::TextPrepareOptions readOnly;
+  readOnly.allowGlyphAppend = false;
+  auto covered = [&](const std::string &text) {
+    doku::text::TextRequest request;
+    request.fontChainId = fontChainId;
+    request.pixelSize = atlasOptions.pixelSize;
+    request.text = text;
+    const auto live = textSystem.prepareLine(ascii, request, readOnly);
+    const auto fixed = textSystem.layoutTextLine(baked, request);
+    if (!live.missingGlyphs.empty() || !fixed.missingGlyphs.empty() ||
+        live.submission.glyphs.empty() || fixed.submission.glyphs.empty()) {
+      std::cerr << "Missing seeded glyphs for " << text << '\n';
+      return false;
+    }
+    return true;
+  };
+  for (char c = '!'; c <= '~'; ++c)
+    if (!covered(std::string(1, c)))
+      return 1;
+  for (const auto &text : seed.texts)
+    if (!covered(text))
+      return 1;
+
   const bool ok =
       !seedResult.codePoints.empty() && !seedResult.atlasUploadPlan.empty() &&
       !line.drawRun.glyphs.empty() && !paragraph.drawRun.lines.empty();
