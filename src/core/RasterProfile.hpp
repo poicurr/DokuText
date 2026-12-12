@@ -22,7 +22,7 @@ struct Metric {
   X(FaceInit) X(ShapeLine) X(ShapeText) X(Clusters) \
   X(AtlasLookup) X(AtlasHit) X(AtlasMiss) X(PendingReuse) \
   X(GlyphLookup) X(GlyphHit) X(GlyphMiss) X(SingleGlyph) \
-  X(Ordinary) X(ColrV0) X(ColrV1) X(EmbeddedBitmap) \
+  X(Ordinary) X(ColrV0) X(ColrV1) X(EmbeddedBitmap) X(PaletteLoad) \
   X(ColorSlotLoad) X(OutlineLoad) X(OutlineRender) X(BitmapExpand) X(V0Layer) X(V0Blit) \
   X(ClusterInit) X(ClusterBlit) X(ClusterCopy) X(ClusterNormalize) \
   X(RasterLine) X(RasterText) \

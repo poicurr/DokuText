@@ -206,7 +206,7 @@ void traceClusterLayout(const TextCluster &cluster,
 void traceCacheStats(const char *label, const GlyphRenderCache &glyphCache,
                      const ClusterRenderCache &clusterCache,
                      const CacheStats &stats, std::ostream &stream) {
-  stream << "[cache] " << label << " glyphEntries=" << glyphCache.size()
+  stream << "[cache] " << label << " glyphEntries=" << glyphCache.m_glyphs.size()
          << " glyphHits=" << stats.m_glyphHits
          << " glyphMisses=" << stats.m_glyphMisses
          << " clusterEntries=" << clusterCache.size()
@@ -493,6 +493,7 @@ int runCli(const std::vector<std::string> &args) {
       std::size_t rendered = 0;
       std::size_t failed = 0;
       ColrV1RenderStats totalStats;
+      PaletteCache paletteCache;
       std::vector<ColrV1ScanEntry> scanEntries;
       for (hb_codepoint_t glyphId = 0; glyphId < glyphCountFace; ++glyphId) {
         if (!hasColrV1RootPaint(emojiFont, glyphId)) {
@@ -506,7 +507,7 @@ int runCli(const std::vector<std::string> &args) {
         ColrV1RenderStats stats;
         try {
           const GlyphSurface surface = renderSingleGlyph(
-              emojiFont, glyphId, paletteIndex, options, &stats);
+              emojiFont, glyphId, paletteIndex, paletteCache, options, &stats);
           accumulateColrV1Stats(totalStats, stats);
           ++rendered;
           if (matchesScanFilters(stats, scanFilters)) {
@@ -559,8 +560,9 @@ int runCli(const std::vector<std::string> &args) {
       options.m_enableTrace = traceColrV1;
       options.m_traceStream = traceColrV1 ? &std::cerr : nullptr;
       ColrV1RenderStats stats;
+      PaletteCache paletteCache;
       const GlyphSurface surface = renderSingleGlyph(
-          emojiFont, glyphIdToRender, paletteIndex, options, &stats);
+          emojiFont, glyphIdToRender, paletteIndex, paletteCache, options, &stats);
       const std::string outputName = makeGlyphIdOutputName(glyphIdToRender);
       if (!writeOutputPng(outputName, surface.m_image)) {
         throw std::runtime_error("PNG書き出しに失敗しました: " + outputName);

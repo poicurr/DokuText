@@ -56,7 +56,7 @@ struct AffineTransform {
 struct AlphaMask {
   int width = 0;
   int height = 0;
-  MaskRect bounds; // All coverage outside this rectangle is zero.
+  MaskRect bounds; // Coverage is implicitly zero outside this rectangle.
   std::vector<uint8_t> data;
 };
 
@@ -225,17 +225,21 @@ struct FloatRgb {
   return color;
 }
 
-void storePremul(uint8_t *dst, PremulRgba color) {
+// At alpha 1 the premultiplied channels are already straight. Share the
+// same exact byte thresholds across gradient types and composite paints.
+[[nodiscard]] std::array<uint8_t, 4> encodeOpaque(float r, float g, float b) {
+  static const doku::text::detail::OpaqueRadialEncoder encoder;
+  return {encoder.encode(r), encoder.encode(g), encoder.encode(b), 255};
+}
+
+[[nodiscard]] std::array<uint8_t, 4> encodePremul(PremulRgba color) {
   color = clampPremul(color);
-  if (color.a <= 1e-6F) {
-    dst[0] = dst[1] = dst[2] = dst[3] = 0U;
-    return;
-  }
-  dst[0] = srgbChannel(color.r / color.a);
-  dst[1] = srgbChannel(color.g / color.a);
-  dst[2] = srgbChannel(color.b / color.a);
-  dst[3] =
-      static_cast<uint8_t>(std::clamp(color.a, 0.0F, 1.0F) * 255.0F + 0.5F);
+  if (color.a <= 1e-6F)
+    return {};
+  if (color.a == 1.0F)
+    return encodeOpaque(color.r, color.g, color.b);
+  return {srgbChannel(color.r / color.a), srgbChannel(color.g / color.a),
+          srgbChannel(color.b / color.a), doku::text::detail::unitByte(color.a)};
 }
 
 [[nodiscard]] PremulRgba composePremul(PremulRgba src, PremulRgba dst,
@@ -587,31 +591,19 @@ sampleColorLine(float value, const std::vector<GradientStop> &stops,
     return stopB.color;
   }
   const float factor = (value - stopA.offset) / span;
-  std::array<uint8_t, 4> result{};
   const auto &a = stopA.linear;
   const auto &b = stopB.linear;
   const float red = std::lerp(a.r, b.r, factor);
   const float green = std::lerp(a.g, b.g, factor);
   const float blue = std::lerp(a.b, b.b, factor);
-  if constexpr (radial) {
+  if constexpr (radial)
     RASTER_RECORD(RadialInterpolated, calls, 1);
-    if (stopA.color[3] == 255 && stopB.color[3] == 255) {
+  if (stopA.color[3] == 255 && stopB.color[3] == 255) {
+    if constexpr (radial)
       RASTER_RECORD(RadialOpaque, calls, 1);
-      static const doku::text::detail::OpaqueRadialEncoder encoder;
-      return {encoder.encode(red), encoder.encode(green), encoder.encode(blue), 255};
-    }
+    return encodeOpaque(red, green, blue);
   }
-  storePremul(result.data(), {red, green, blue, std::lerp(a.a, b.a, factor)});
-  return result;
-}
-
-[[nodiscard]] float normalizeAngle(float angle) {
-  const float twoPi = 2.0F * kPi;
-  float normalized = std::fmod(angle, twoPi);
-  if (normalized < 0.0F) {
-    normalized += twoPi;
-  }
-  return normalized;
+  return encodePremul({red, green, blue, std::lerp(a.a, b.a, factor)});
 }
 
 [[nodiscard]] Bounds clipBounds(const FT_ClipBox &box) {
@@ -1084,9 +1076,19 @@ private:
     }
     Bitmap backdrop = evaluateToBitmap(composite.backdrop_paint);
     Bitmap source = evaluateToBitmap(composite.source_paint);
-    Bitmap combined =
-        composeBitmaps(backdrop, source, composite.composite_mode);
-    blendBitmap(combined, /*applyClip=*/false);
+    const auto &src = source.rgba();
+    const auto &back = backdrop.rgba();
+    auto &dst = currentTarget().rgba();
+    RASTER_SCOPE(ComposePixels, m_width, m_height);
+    for (std::size_t i = 0; i < src.size(); i += 4) {
+      const auto color = composePremul(toPremul(src.data() + i),
+                                       toPremul(back.data() + i),
+                                       composite.composite_mode);
+      // Preserve the intermediate straight RGBA8 rounding. Both children
+      // already include the clip, so apply the result at full coverage.
+      const auto combined = encodePremul(color);
+      doku::text::detail::sourceOver(dst.data() + i, combined.data());
+    }
   }
 
   void paintLinearGradient(const FT_PaintLinearGradient &gradient) {
@@ -1108,13 +1110,13 @@ private:
         std::fabs(determinant) <= 1e-6F) {
       return;
     }
-    RASTER_SCOPE(LinearPixels, m_width, m_height);
-    for (int y = 0; y < m_height; ++y) {
-      for (int x = 0; x < m_width; ++x) {
+    const auto &bounds = m_clipMask.bounds;
+    RASTER_SCOPE(LinearPixels, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    for (int y = bounds.y0; y < bounds.y1; ++y) {
+      for (int x = bounds.x0; x < bounds.x1; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
-        const float coverage =
-            static_cast<float>(m_clipMask.data[idx]) / 255.0F;
-        if (coverage <= 0.0F) {
+        const auto coverage = m_clipMask.data[idx];
+        if (coverage == 0) {
           continue;
         }
         const Vec2 devicePoint = pixelToDevice(x, y, m_bounds);
@@ -1141,14 +1143,14 @@ private:
     const Vec2 c1 = fixedVec(gradient.c1);
     const float r0 = fixed16Dot16ToFloat(gradient.r0);
     const float r1 = fixed16Dot16ToFloat(gradient.r1);
-    RASTER_SCOPE(RadialPixels, m_width, m_height);
+    const auto &bounds = m_clipMask.bounds;
+    RASTER_SCOPE(RadialPixels, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
     const auto draw = [&](const auto &solve) {
-      for (int y = 0; y < m_height; ++y) {
-        for (int x = 0; x < m_width; ++x) {
+      for (int y = bounds.y0; y < bounds.y1; ++y) {
+        for (int x = bounds.x0; x < bounds.x1; ++x) {
           const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
-          const float coverage =
-              static_cast<float>(m_clipMask.data[idx]) / 255.0F;
-          if (coverage <= 0.0F) {
+          const auto coverage = m_clipMask.data[idx];
+          if (coverage == 0) {
             continue;
           }
           const Vec2 devicePoint = pixelToDevice(x, y, m_bounds);
@@ -1190,20 +1192,22 @@ private:
     if (span == 0.0F && gradient.colorline.extend != FT_COLR_PAINT_EXTEND_PAD) {
       return;
     }
-    RASTER_SCOPE(SweepPixels, m_width, m_height);
-    for (int y = 0; y < m_height; ++y) {
-      for (int x = 0; x < m_width; ++x) {
+    const auto &bounds = m_clipMask.bounds;
+    RASTER_SCOPE(SweepPixels, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    for (int y = bounds.y0; y < bounds.y1; ++y) {
+      for (int x = bounds.x0; x < bounds.x1; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
-        const float coverage =
-            static_cast<float>(m_clipMask.data[idx]) / 255.0F;
-        if (coverage <= 0.0F) {
+        const auto coverage = m_clipMask.data[idx];
+        if (coverage == 0) {
           continue;
         }
         const Vec2 devicePoint = pixelToDevice(x, y, m_bounds);
         const Vec2 localPoint = apply(inverse, devicePoint);
         const float dx = localPoint.x - center.x;
         const float dy = localPoint.y - center.y;
-        const float angle = normalizeAngle(std::atan2(dy, dx));
+        const float signedAngle = std::atan2(dy, dx);
+        const float angle =
+            signedAngle < 0.0F ? signedAngle + 2.0F * kPi : signedAngle;
         const auto color =
             span == 0.0F ? (angle < startAngle ? stops.front().color
                                                : stops.back().color)
@@ -1220,66 +1224,25 @@ private:
     return popGroup();
   }
 
-  Bitmap composeBitmaps(const Bitmap &backdrop, const Bitmap &source,
-                        FT_Composite_Mode mode) {
-    Bitmap result;
-    {
-      RASTER_SCOPE(CompositeInit, m_width, m_height, 4);
-      result.resize(m_width, m_height);
-    }
-    const auto &src = source.rgba();
-    const auto &back = backdrop.rgba();
-    auto &dst = result.rgba();
-    RASTER_SCOPE(ComposePixels, m_width, m_height);
-    for (int y = 0; y < m_height; ++y) {
-      for (int x = 0; x < m_width; ++x) {
-        const std::size_t idx = static_cast<std::size_t>(y * m_width + x) * 4U;
-        const PremulRgba srcColor = toPremul(src.data() + idx);
-        const PremulRgba dstColor = toPremul(back.data() + idx);
-        storePremul(dst.data() + idx, composePremul(srcColor, dstColor, mode));
-      }
-    }
-    return result;
-  }
-
   void blendSolid(const std::array<uint8_t, 4> &color) {
     const auto &bounds = m_clipMask.bounds;
     RASTER_SCOPE(SolidPixels, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
     const std::array sourceLinear{linearChannel(color[0]), linearChannel(color[1]),
                                   linearChannel(color[2])};
     RASTER_RECORD(SolidSourceDecode, calls, sourceLinear.size());
+    auto *dst = currentTarget().rgba().data();
     for (int y = bounds.y0; y < bounds.y1; ++y) {
       for (int x = bounds.x0; x < bounds.x1; ++x) {
         const std::size_t idx = static_cast<std::size_t>(y) * m_width + x;
-        const float coverage =
-            static_cast<float>(m_clipMask.data[idx]) / 255.0F;
-        if (coverage <= 0.0F) {
+        const auto mask = m_clipMask.data[idx];
+        if (mask == 0)
+          continue;
+        if (mask == 255 && color[3] == 255) {
+          std::copy_n(color.data(), 4, dst + 4U * idx);
           continue;
         }
-        doku::text::detail::sourceOver(currentTarget().rgba().data() + 4U * idx,
-                                       color.data(), coverage,
+        doku::text::detail::sourceOver(dst + 4U * idx, color.data(), mask / 255.0F,
                                        [&](int c) { return sourceLinear[c]; });
-      }
-    }
-  }
-
-  void blendBitmap(const Bitmap &source, bool applyClip) {
-    RASTER_SCOPE(BlendPixels, m_width, m_height);
-
-    const auto &src = source.rgba();
-    for (int y = 0; y < m_height; ++y) {
-      for (int x = 0; x < m_width; ++x) {
-        const std::size_t idx = static_cast<std::size_t>(y * m_width + x);
-        float coverage = applyClip
-                             ? static_cast<float>(m_clipMask.data[idx]) / 255.0F
-                             : 1.0F;
-        if (coverage <= 0.0F) {
-          continue;
-        }
-        const std::size_t pixelIndex = idx * 4U;
-        std::array<uint8_t, 4> color{src[pixelIndex + 0], src[pixelIndex + 1],
-                                     src[pixelIndex + 2], src[pixelIndex + 3]};
-        accumulateColor(idx, coverage, color);
       }
     }
   }
@@ -1304,12 +1267,8 @@ private:
     bump(m_stats ? &m_stats->m_clipPushes : nullptr);
     const bool root = m_clipStack.empty();
     {
-      RASTER_SCOPE(ClipSave, m_clipMask.width, m_clipMask.height, root ? 0U : 1U);
-      if (root) {
-        m_clipStack.push_back(std::move(m_clipMask));
-      } else {
-        m_clipStack.push_back(m_clipMask);
-      }
+      RASTER_SCOPE(ClipSave, m_clipMask.width, m_clipMask.height);
+      m_clipStack.push_back(std::move(m_clipMask));
     }
     if (root) {
       // The root covers the full target at 255, so its product is the child.
@@ -1318,23 +1277,22 @@ private:
       log("push clip mask");
       return;
     }
+    const auto &parent = m_clipStack.back();
     const auto &child = mask.bounds;
     const MaskRect overlap =
-        m_clipMask.bounds.intersect(child.x0, child.y0, child.x1, child.y1);
+        parent.bounds.intersect(child.x0, child.y0, child.x1, child.y1);
     RASTER_SCOPE(ClipMultiply, overlap.x1 - overlap.x0,
                  overlap.y1 - overlap.y0);
-    // Gradients read the full mask, including zeros outside the overlap.
-    AlphaMask combined = makeFullMask(mask.width, mask.height, 0U);
-    RASTER_RECORD(ClipMultiply, bytes, combined.data.size());
-    combined.bounds = overlap;
+    // All paints and further intersections read only within mask.bounds.
+    mask.bounds = overlap;
     for (int y = overlap.y0; y < overlap.y1; ++y) {
       for (int x = overlap.x0; x < overlap.x1; ++x) {
         const std::size_t i = static_cast<std::size_t>(y) * mask.width + x;
-        combined.data[i] = static_cast<uint8_t>(
-            (m_clipMask.data[i] * mask.data[i] + 127) / 255);
+        mask.data[i] = static_cast<uint8_t>(
+            (parent.data[i] * mask.data[i] + 127) / 255);
       }
     }
-    m_clipMask = std::move(combined);
+    m_clipMask = std::move(mask);
     log("push clip mask");
   }
 
@@ -1535,11 +1493,13 @@ private:
     return {fixed16Dot16ToFloat(vector.x), fixed16Dot16ToFloat(vector.y)};
   }
 
-  void accumulateColor(std::size_t pixelIndex, float coverage,
+  void accumulateColor(std::size_t pixelIndex, uint8_t coverage,
                        const std::array<uint8_t, 4> &color) {
-    doku::text::detail::sourceOver(currentTarget().rgba().data() +
-                                       pixelIndex * 4U,
-                                   color.data(), coverage);
+    auto *dst = currentTarget().rgba().data() + pixelIndex * 4U;
+    if (coverage == 255 && color[3] == 255)
+      std::copy_n(color.data(), 4, dst);
+    else
+      doku::text::detail::sourceOver(dst, color.data(), coverage / 255.0F);
   }
 
   FT_Face m_face = nullptr;

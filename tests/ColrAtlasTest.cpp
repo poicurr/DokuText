@@ -107,6 +107,42 @@ void checkMixedRadial() {
   }
 }
 
+void checkPaletteReuse() {
+  DokuTextContext context;
+  DokuText renderer(context);
+  const std::vector<std::string> fonts{"tests/fixtures/clip.ttf",
+                                       "tests/fixtures/colr.ttf"};
+  TextLayoutContext layout;
+  layout.fontChainId = context.registerFontFallbackChain({fonts, fonts, fonts});
+  layout.pixelSize = 100;
+  // h and k share a palette, H switches to the first font, then Y uses a
+  // COLRv0 entry outside the first font's two-color palette.
+  const std::string text = "hkHY";
+  const auto shape = renderer.shapeLine(layout, text);
+#ifdef DOKU_TEXT_RASTER_PROBES
+  doku_test::atlas::RasterObservation op;
+  const auto line = op.run([&] { return renderer.rasterizeLine(layout, shape); });
+  if (op.sample[profile::Stage::PaletteLoad].calls != 3)
+    throw std::runtime_error("expected one palette load per font run");
+#else
+  const auto line = renderer.rasterizeLine(layout, shape);
+#endif
+  if (line.glyphs.size() != text.size() || line.diagnostics.size() != 3 ||
+      !std::ranges::all_of(line.diagnostics, [](const Diagnostic &d) {
+        return d.severity == DiagnosticSeverity::Info &&
+               d.code == DiagnosticCode::FontFallbackApplied;
+      }))
+    throw std::runtime_error("incomplete mixed-palette line");
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const auto single = renderer.rasterizeLine(
+        layout, renderer.shapeLine(layout, text.substr(i, 1)));
+    const auto &glyph = line.glyphs[i].glyph;
+    if (glyph.fontPath != fonts[i == 2 ? 0 : 1] ||
+        glyph.image.rgba != single.glyphs.at(0).glyph.image.rgba)
+      throw std::runtime_error("mixed-font palette differs from isolated glyph");
+  }
+}
+
 void checkNestedClips() {
   DokuTextContext context;
   const std::vector<std::string> fonts = {"tests/fixtures/clip.ttf"};
@@ -129,7 +165,17 @@ void checkNestedClips() {
               a.pixels == b.pixels,
           "nested clip differs from equivalent graph");
   };
-  const auto partial = sample('A'); // Two rectangles clip a gradient.
+#ifdef DOKU_TEXT_RASTER_PROBES
+  doku_test::atlas::RasterObservation partialOp;
+  const auto partial = partialOp.run([&] { return sample('A'); });
+  check(partialOp.sample[profile::Stage::LinearPixels].pixels == 15 * 20 &&
+            partialOp.sample[profile::Stage::ClipMultiply].pixels == 15 * 20 &&
+            partialOp.sample[profile::Stage::ClipMultiply].bytes == 0 &&
+            partialOp.sample[profile::Stage::ClipSave].bytes == 0,
+        "multiply and shade only the intersection without extra mask buffers");
+#else
+  const auto partial = sample('A');
+#endif
   same(partial, sample('B')); // One rectangle of their exact intersection.
   check(partial.painted() == 15 * 20 && partial.at(25, 30)[3] == 255 &&
             partial.at(39, 49)[3] == 255 &&
@@ -145,20 +191,19 @@ void checkNestedClips() {
               op.sample[ClipChildReuse].calls == 1 &&
               op.sample[ClipMultiply].calls == 1 &&
               op.sample[ClipMultiply].pixels == 0 &&
-              op.sample[ClipMultiply].bytes == 60 * 60 &&
+              op.sample[ClipMultiply].bytes == 0 &&
               op.sample[ClipSave].calls == 2 && op.sample[ClipRestore].calls == 2 &&
               op.sample[ClipSave].pixels == 2 * 60 * 60 &&
-              op.sample[ClipSave].bytes == 60 * 60,
-          "disjoint clips must reuse the outer mask and initialize the empty "
-          "nested product");
+              op.sample[ClipSave].bytes == 0,
+          "disjoint clips must reuse both masks without a copy or allocation");
     if (ch == 'P') {
       check(op.sample[SolidPixels].calls == 1 &&
                 op.sample[SolidPixels].pixels == 0,
             "empty solid must be visited without scanning pixels");
     } else {
       check(op.sample[LinearPixels].calls == 1 &&
-                op.sample[LinearPixels].pixels == 60 * 60,
-            "gradient under empty clip must still visit the full mask");
+                op.sample[LinearPixels].pixels == 0,
+            "empty gradient must be visited without scanning pixels");
     }
 #else
     const auto empty = sample(ch);
@@ -232,6 +277,7 @@ void checkNestedClips() {
 
 int main() try {
   checkMixedRadial();
+  checkPaletteReuse();
   checkNestedClips();
   DokuTextContext context;
   const std::vector<std::string> fonts = {"tests/fixtures/colr.ttf"};

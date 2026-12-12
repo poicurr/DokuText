@@ -139,8 +139,20 @@ struct CachedGlyphRender {
   ColrV1RenderStats m_colrV1Stats;
 };
 
-using GlyphRenderCache =
-    std::unordered_map<GlyphCacheKey, CachedGlyphRender, GlyphCacheKeyHasher>;
+// One resolved CPAL table per raster session. As with GlyphCacheKey, the
+// owning text context keeps the referenced font alive for the whole session.
+struct PaletteCache {
+  const FontContext *m_font = nullptr;
+  unsigned int m_index = 0;
+  std::optional<ForegroundColor> m_foreground;
+  ColorPalette m_palette;
+};
+
+struct GlyphRenderCache {
+  std::unordered_map<GlyphCacheKey, CachedGlyphRender, GlyphCacheKeyHasher>
+      m_glyphs;
+  PaletteCache m_palette;
+};
 
 struct CacheStats {
   std::size_t m_glyphHits = 0;
@@ -175,7 +187,8 @@ clusterText(const std::vector<std::uint32_t> &codePoints);
 
 [[nodiscard]] GlyphSurface
 renderSingleGlyph(FontContext &font, hb_codepoint_t glyphId,
-                  unsigned int paletteIndex, const ColrV1RenderOptions &options,
+                  unsigned int paletteIndex, PaletteCache &paletteCache,
+                  const ColrV1RenderOptions &options,
                   ColrV1RenderStats *stats = nullptr,
                   const std::optional<ForegroundColor> &foreground = {});
 

@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <iterator>
@@ -55,10 +56,10 @@ void accumulateColrV1Stats(ColrV1RenderStats &dst,
 }
 
 [[nodiscard]] ColorPalette loadPalette(FT_Face face, hb_face_t *hbFace,
-                                       unsigned int paletteIndex) {
+                                       unsigned int paletteIndex,
+                                       unsigned int colorCount) {
+  RASTER_SCOPE(PaletteLoad);
   ColorPalette palette;
-  unsigned int colorCount = hb_ot_color_palette_get_colors(
-      hbFace, paletteIndex, 0U, nullptr, nullptr);
   if (colorCount > 0U) {
     std::vector<hb_color_t> hbColors(colorCount);
     hb_ot_color_palette_get_colors(hbFace, paletteIndex, 0U, &colorCount,
@@ -114,6 +115,27 @@ void accumulateColrV1Stats(ColrV1RenderStats &dst,
   }
 
   return palette;
+}
+
+[[nodiscard]] const ColorPalette &
+resolvePalette(FontContext &font, unsigned int paletteIndex,
+               const std::optional<ForegroundColor> &foreground,
+               PaletteCache &cache) {
+  auto *face = font.m_hbFace.get();
+  const auto index = clampPaletteIndex(face, paletteIndex);
+  if (cache.m_font == &font && cache.m_index == index &&
+      cache.m_foreground == foreground)
+    return cache.m_palette;
+
+  const auto count =
+      hb_ot_color_palette_get_colors(face, index, 0U, nullptr, nullptr);
+  auto palette = loadPalette(font.m_face.get(), face, index, count);
+  if (foreground)
+    palette.m_foregroundColor = *foreground;
+  // FreeType's fallback selects a palette on the mutable FT_Face. Only
+  // reuse the immutable HarfBuzz table, preserving that selection on each call.
+  cache = {count ? &font : nullptr, index, foreground, std::move(palette)};
+  return cache.m_palette;
 }
 
 [[nodiscard]] bool fileExists(const std::string &path) {
@@ -432,7 +454,6 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster,
   const int height = static_cast<int>(slot->bitmap.rows);
   RASTER_SCOPE(BitmapExpand, width, height, 4);
   surface.m_image.resize(width, height);
-  surface.m_image.clear(0U, 0U, 0U, 0U);
   surface.m_bearingX = slot->bitmap_left;
   surface.m_bearingY = slot->bitmap_top;
   surface.m_advance = static_cast<int>(
@@ -440,50 +461,40 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster,
 
   auto &rgba = surface.m_image.rgba();
   const FT_Bitmap &bitmap = slot->bitmap;
+  if (width == 0)
+    return surface;
   for (int y = 0; y < height; ++y) {
     const auto *srcRow =
         bitmap.buffer + static_cast<std::size_t>(y) * bitmap.pitch;
-    for (int x = 0; x < width; ++x) {
-      const std::size_t pixelIndex =
-          (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
-           static_cast<std::size_t>(x)) *
-          4U;
-      switch (bitmap.pixel_mode) {
-        case FT_PIXEL_MODE_BGRA: {
-          const std::size_t srcIndex = static_cast<std::size_t>(x) * 4U;
-          const unsigned int alpha = srcRow[srcIndex + 3U];
+    auto *dst = rgba.data() + static_cast<std::size_t>(y) * width * 4U;
+    switch (bitmap.pixel_mode) {
+      case FT_PIXEL_MODE_BGRA:
+        for (int x = 0; x < width; ++x, dst += 4, srcRow += 4) {
+          const unsigned int alpha = srcRow[3];
           for (unsigned int c = 0; c < 3; ++c) {
-            const unsigned int premul = srcRow[srcIndex + 2U - c];
-            rgba[pixelIndex + c] = static_cast<uint8_t>(
+            const unsigned int premul = srcRow[2U - c];
+            dst[c] = static_cast<uint8_t>(
                 alpha == 0
                     ? 0
                     : std::min(255U, (premul * 255U + alpha / 2U) / alpha));
           }
-          rgba[pixelIndex + 3U] = static_cast<uint8_t>(alpha);
-          break;
+          dst[3] = static_cast<uint8_t>(alpha);
         }
-        case FT_PIXEL_MODE_GRAY: {
-          const uint8_t alpha = srcRow[x];
-          rgba[pixelIndex + 0U] = 255U;
-          rgba[pixelIndex + 1U] = 255U;
-          rgba[pixelIndex + 2U] = 255U;
-          rgba[pixelIndex + 3U] = alpha;
-          break;
+        break;
+      case FT_PIXEL_MODE_GRAY:
+        for (int x = 0; x < width; ++x, dst += 4) {
+          dst[0] = dst[1] = dst[2] = 255U;
+          dst[3] = srcRow[x];
         }
-        case FT_PIXEL_MODE_MONO: {
-          const uint8_t alpha = (srcRow[static_cast<std::size_t>(x) / 8U] &
-                                 (0x80U >> (static_cast<unsigned int>(x) & 7U)))
-                                    ? 255U
-                                    : 0U;
-          rgba[pixelIndex + 0U] = 255U;
-          rgba[pixelIndex + 1U] = 255U;
-          rgba[pixelIndex + 2U] = 255U;
-          rgba[pixelIndex + 3U] = alpha;
-          break;
+        break;
+      case FT_PIXEL_MODE_MONO:
+        for (int x = 0; x < width; ++x, dst += 4) {
+          dst[0] = dst[1] = dst[2] = 255U;
+          dst[3] = (srcRow[x / 8] & (0x80U >> (x & 7))) ? 255U : 0U;
         }
-        default:
-          throw std::runtime_error("Unsupported FT_Bitmap pixel_mode");
-      }
+        break;
+      default:
+        throw std::runtime_error("Unsupported FT_Bitmap pixel_mode");
     }
   }
   return surface;
@@ -515,7 +526,8 @@ shapeTextCluster(FontContext &font, const TextCluster &cluster,
 
 [[nodiscard]] GlyphSurface
 renderSingleGlyph(FontContext &font, hb_codepoint_t glyphId,
-                  unsigned int paletteIndex, const ColrV1RenderOptions &options,
+                  unsigned int paletteIndex, PaletteCache &paletteCache,
+                  const ColrV1RenderOptions &options,
                   ColrV1RenderStats *stats,
                   const std::optional<ForegroundColor> &foreground) {
   RASTER_SCOPE(SingleGlyph, 0, 0, 0, glyphId);
@@ -527,11 +539,8 @@ renderSingleGlyph(FontContext &font, hb_codepoint_t glyphId,
   const bool hasV1 = hasColrV1RootPaint(font, glyphId);
   if (hasV1 ||
       hb_ot_color_glyph_get_layers(hbFace, glyphId, 0, nullptr, nullptr) > 0) {
-    ColorPalette palette =
-        loadPalette(face, hbFace, clampPaletteIndex(hbFace, paletteIndex));
-    if (foreground) {
-      palette.m_foregroundColor = *foreground;
-    }
+    const auto &palette =
+        resolvePalette(font, paletteIndex, foreground, paletteCache);
     if (hasV1) {
       RASTER_RECORD(ColrV1, calls, 1);
       return renderColrV1Glyph(face, glyphId, palette, options, stats);
@@ -583,23 +592,25 @@ renderGlyphCluster(FontContext &font, const TextCluster &cluster,
   for (const ShapedGlyph &glyph : shapedGlyphs) {
     const GlyphCacheKey cacheKey{&font, glyph.m_glyphId, paletteIndex,
                                  foreground};
-    auto cacheIt = RASTER_TIME(GlyphLookup, glyphCache.find(cacheKey));
-    if (cacheIt == glyphCache.end()) {
+    auto cacheIt = RASTER_TIME(GlyphLookup, glyphCache.m_glyphs.find(cacheKey));
+    if (cacheIt == glyphCache.m_glyphs.end()) {
       RASTER_RECORD(GlyphMiss, calls, 1);
       ++cacheStats.m_glyphMisses;
       CachedGlyphRender cachedGlyph;
       ColrV1RenderStats glyphStats;
       try {
         cachedGlyph.m_surface =
-            renderSingleGlyph(font, glyph.m_glyphId, paletteIndex, options,
-                              &glyphStats, foreground);
+            renderSingleGlyph(font, glyph.m_glyphId, paletteIndex,
+                              glyphCache.m_palette, options, &glyphStats,
+                              foreground);
       } catch (const std::exception &ex) {
         throw std::runtime_error(
             "glyph render failure glyph=" + std::to_string(glyph.m_glyphId) +
             " cluster=[" + describeCluster(cluster) + "] reason=" + ex.what());
       }
       cachedGlyph.m_colrV1Stats = glyphStats;
-      cacheIt = glyphCache.emplace(cacheKey, std::move(cachedGlyph)).first;
+      cacheIt =
+          glyphCache.m_glyphs.emplace(cacheKey, std::move(cachedGlyph)).first;
     } else {
       RASTER_RECORD(GlyphHit, calls, 1);
       ++cacheStats.m_glyphHits;
@@ -663,8 +674,10 @@ renderGlyphCluster(FontContext &font, const TextCluster &cluster,
     RASTER_SCOPE(ClusterNormalize, source.width(), source.height());
     auto &rgba = clusterSurface.m_image.rgba();
     for (std::size_t i = 0; i < rgba.size(); i += 4) {
-      if (rgba[i + 3] == 0)
-        rgba[i] = rgba[i + 1] = rgba[i + 2] = 0;
+      std::uint32_t pixel;
+      std::memcpy(&pixel, rgba.data() + i, sizeof(pixel));
+      pixel = rgba[i + 3] == 0 ? 0 : pixel;
+      std::memcpy(rgba.data() + i, &pixel, sizeof(pixel));
     }
     return result;
   }
@@ -1193,30 +1206,27 @@ void setImageMetrics(GlyphBitmap &glyph, const GlyphImageMetrics &metrics) {
 void copyGlyphToAtlas(BitmapImage &dst, const BitmapImage &src, int offsetX,
                       int offsetY, MaterialKind material) {
   RASTER_SCOPE(AtlasCopy, src.width, src.height, 4);
+  const auto x0 = std::max<std::int64_t>(0, -std::int64_t{offsetX});
+  const auto x1 =
+      std::min<std::int64_t>(src.width, std::int64_t{dst.width} - offsetX);
+  if (x0 >= x1)
+    return;
+  const auto rowBytes = static_cast<std::size_t>(x1 - x0) * 4U;
   for (int y = 0; y < src.height; ++y) {
     const int dstY = offsetY + y;
     if (dstY < 0 || dstY >= dst.height) {
       continue;
     }
-    for (int x = 0; x < src.width; ++x) {
-      const int dstX = offsetX + x;
-      if (dstX < 0 || dstX >= dst.width) {
-        continue;
-      }
-      const std::size_t srcIndex =
-          (static_cast<std::size_t>(y) * static_cast<std::size_t>(src.width) +
-           static_cast<std::size_t>(x)) *
-          4U;
-      const std::size_t dstIndex = (static_cast<std::size_t>(dstY) *
-                                        static_cast<std::size_t>(dst.width) +
-                                    static_cast<std::size_t>(dstX)) *
-                                   4U;
-      auto *texel = dst.rgba.data() + dstIndex;
-      if (material == MaterialKind::AlphaMask) {
-        std::fill_n(texel, 4, src.rgba[srcIndex + 3U]);
-      } else {
-        std::copy_n(src.rgba.data() + srcIndex, 4, texel);
-      }
+    const auto *source = src.rgba.data() +
+                         (static_cast<std::size_t>(y) * src.width + x0) * 4U;
+    auto *target =
+        dst.rgba.data() +
+        (static_cast<std::size_t>(dstY) * dst.width + (offsetX + x0)) * 4U;
+    if (material == MaterialKind::AlphaMask) {
+      for (std::size_t i = 0; i < rowBytes; i += 4)
+        std::fill_n(target + i, 4, source[i + 3]);
+    } else {
+      std::copy_n(source, rowBytes, target);
     }
   }
 }
