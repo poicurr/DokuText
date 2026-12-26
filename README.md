@@ -4,6 +4,10 @@
 
 It provides strong support for both COLRv0 and COLRv1 color glyphs, complex script shaping, and efficient atlas management, producing renderer-agnostic draw commands and textures.
 
+`<DokuText/DokuText.hpp>` is the supported entry point for the public text API.
+For a smaller include surface, use the header for the layer you need, such as
+`<DokuText/Layout.hpp>` or `<DokuText/Atlas.hpp>`.
+
 ## Quick Start
 
 ```cmake

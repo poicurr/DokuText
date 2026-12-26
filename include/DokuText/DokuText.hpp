@@ -1,7 +1,7 @@
 #pragma once
 
-// Umbrella header maintained for backward compatibility.
-// Prefer dedicated includes for narrower compile units.
+// Public entry point for the complete DokuText API. Libraries that use only
+// one layer can include its dedicated header to reduce compile dependencies.
 #include <DokuText/Types.hpp>
 #include <DokuText/Diagnostics.hpp>
 #include <DokuText/RendererContract.hpp>
