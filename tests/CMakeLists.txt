@@ -26,12 +26,14 @@ add_dokutext_test_with_fonts(DokuTextTestRenderTextApi RenderTextApiTest.cpp)
 add_dokutext_test(DokuTextTestColrAtlas ColrAtlasTest.cpp)
 add_dokutext_test(DokuTextTestGlyphMaskCopy GlyphMaskCopyTest.cpp)
 target_include_directories(DokuTextTestGlyphMaskCopy PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(DokuTextTestGlyphMaskCopy PRIVATE Freetype::Freetype)
 add_dokutext_test(DokuTextTestSingleGlyphCluster SingleGlyphClusterTest.cpp)
 target_include_directories(DokuTextTestSingleGlyphCluster PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_dokutext_test(DokuTextTestOpaqueRadialEncoder OpaqueRadialEncoderTest.cpp)
 target_include_directories(DokuTextTestOpaqueRadialEncoder PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_dokutext_test(DokuTextTestRadialParameter RadialParameterTest.cpp)
 target_include_directories(DokuTextTestRadialParameter PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(DokuTextTestRadialParameter PRIVATE Freetype::Freetype)
 add_dokutext_test(DokuTextTestSolidSourceOver SolidSourceOverTest.cpp)
 target_include_directories(DokuTextTestSolidSourceOver PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_dokutext_test(DokuTextTestAppendPlanReuse AppendPlanReuseTest.cpp)
@@ -100,6 +102,7 @@ add_dokutext_test_with_fonts(DokuTextTestTextInputApi TextInputApiTest.cpp)
 target_include_directories(
   DokuTextTestColrV1GradientRender PRIVATE ${PROJECT_SOURCE_DIR}/src
 )
+target_link_libraries(DokuTextTestColrV1GradientRender PRIVATE Freetype::Freetype)
 
 if(TARGET DokuTextCli AND DOKU_TEXT_ENABLE_PNG_IO)
   add_test(NAME DokuTextCliPng COMMAND "${CMAKE_COMMAND}"

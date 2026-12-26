@@ -109,13 +109,13 @@ target_include_directories(DokuText
   PRIVATE
     src
 )
-target_link_libraries(DokuText PUBLIC
+target_link_libraries(DokuText PRIVATE
   Freetype::Freetype
   harfbuzz::harfbuzz
-  PRIVATE utf8proc::utf8proc SheenBidi::SheenBidi
+  utf8proc::utf8proc SheenBidi::SheenBidi
 )
 if (DOKU_TEXT_ENABLE_PNG_IO)
-  target_link_libraries(DokuText PUBLIC PNG::PNG)
+  target_link_libraries(DokuText PRIVATE PNG::PNG)
   target_compile_definitions(DokuText PRIVATE DOKU_TEXT_ENABLE_PNG_IO=1)
 else()
   target_compile_definitions(DokuText PRIVATE DOKU_TEXT_ENABLE_PNG_IO=0)
@@ -133,7 +133,7 @@ if (DOKU_TEXT_BUILD_CLI)
   )
   set_target_properties(DokuTextCli PROPERTIES OUTPUT_NAME "dokutext-cli")
   target_include_directories(DokuTextCli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(DokuTextCli PRIVATE DokuText::DokuText)
+  target_link_libraries(DokuTextCli PRIVATE DokuText::DokuText Freetype::Freetype harfbuzz::harfbuzz)
   target_compile_features(DokuTextCli PRIVATE cxx_std_20)
   if (WIN32)
     target_compile_definitions(DokuTextCli PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -146,7 +146,7 @@ if (DOKU_TEXT_BUILD_RASTER_BENCH)
   option(DOKU_TEXT_RASTER_PROBES "Collect internal raster timings in this benchmark build" ON)
   add_executable(DokuTextRasterBench benchmarks/RasterBench.cpp)
   target_include_directories(DokuTextRasterBench PRIVATE src)
-  target_link_libraries(DokuTextRasterBench PRIVATE DokuText::DokuText)
+  target_link_libraries(DokuTextRasterBench PRIVATE DokuText::DokuText Freetype::Freetype harfbuzz::harfbuzz)
   if (DOKU_TEXT_RASTER_PROBES)
     target_compile_definitions(DokuText PRIVATE DOKU_TEXT_RASTER_PROBES)
     target_compile_definitions(DokuTextRasterBench PRIVATE DOKU_TEXT_RASTER_PROBES)
